@@ -1,0 +1,11 @@
+{
+  "extName": {
+    "message": "OSM Bus Relations"
+  },
+  "extDescription": {
+    "message": "Zeigt Buslinien im OSM-Editor iD, findet Lücken in der Reihenfolge der Wege und hilft beim Reparieren. Speichern bleibt bei dir."
+  },
+  "extActionTitle": {
+    "message": "OSM Bus Relations – Einstellungen"
+  }
+}

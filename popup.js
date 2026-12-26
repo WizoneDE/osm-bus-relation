@@ -1,0 +1,68 @@
+// @ts-check
+/**
+ * OSM Bus Relations – toolbar popup.
+ *
+ * Shows the settings and saves every change to chrome.storage.sync right away.
+ * bridge.js notices the change and passes it to the map, so open iD tabs update at once.
+ */
+
+const POPUP_TEXT = {
+  de: {
+    enabled: 'Buslinien prüfen', line: 'Geöffnete Linie auf der Karte zeichnen', halts: 'Haltestellen mit Nummern zeichnen', lang: 'Sprache',
+    hint: 'Im Editor eine Straße wählen und im Fenster „Buslinien“ eine Linie öffnen.',
+    footer: 'Verschieben ändert die Relation nur in deiner laufenden iD-Bearbeitung. Hochgeladen wird erst, wenn du in iD speicherst.',
+  },
+  en: {
+    enabled: 'Check bus routes', line: 'Draw the opened route on the map', halts: 'Draw its stops with numbers', lang: 'Language',
+    hint: 'Select a road in the editor and open a route in the “Bus routes” window.',
+    footer: 'Moving ways only changes the relation in your current iD session. Nothing is uploaded until you save in iD.',
+  },
+};
+
+/** On/off switches; each id equals its settings key. @type {Array<'enabled'|'line'|'halts'>} */
+const SWITCHES = ['enabled', 'line', 'halts'];
+
+/**
+ * Element by id, checked to be an input (fails loudly if popup.html changes).
+ * @param {string} id
+ */
+function inputById(id) {
+  const el = document.getElementById(id);
+  if (!(el instanceof HTMLInputElement)) throw new Error(`popup.html: #${id} missing`);
+  return el;
+}
+
+/** Draws the popup for the given settings. @param {Settings} s */
+function render(s) {
+  const words = POPUP_TEXT[s.lang];
+  document.documentElement.lang = s.lang;
+  for (const el of document.querySelectorAll('[data-i18n]')) {
+    const key = /** @type {HTMLElement} */ (el).dataset.i18n;
+    if (key && key in words) el.textContent = words[/** @type {keyof typeof words} */ (key)];
+  }
+  for (const key of SWITCHES) inputById(key).checked = s[key];
+  for (const el of document.querySelectorAll('[data-needs]')) el.classList.toggle('disabled', !s.enabled);
+  inputById(`lang-${s.lang}`).checked = true;
+}
+
+/** Reads the settings from storage and draws the popup. */
+function load() {
+  chrome.storage.sync.get(OBR_DEFAULTS, (stored) => render(obrCleanSettings(stored)));
+}
+
+/** Stores a change (after the same check the map applies) and redraws. @param {Partial<Settings>} change */
+function save(change) {
+  chrome.storage.sync.get(OBR_DEFAULTS, (stored) => {
+    chrome.storage.sync.set(obrCleanSettings({ ...stored, ...change }), load);
+  });
+}
+
+for (const key of SWITCHES) {
+  const box = inputById(key);
+  box.addEventListener('change', () => save({ [key]: box.checked }));
+}
+for (const radio of /** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('input[name=lang]'))) {
+  radio.addEventListener('change', () => save({ lang: radio.value === 'en' ? 'en' : 'de' }));
+}
+
+load();
