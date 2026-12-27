@@ -15,6 +15,7 @@ Chrome extension for the [iD editor](https://github.com/openstreetmap/iD) on ope
 - **Suggestions**, applied with one click: move ways, add missing ways, replace the wrong carriageway, remove surplus ways, sort stops, add missing roles.
 - **Notice right after an edit** that has broken a route, and again before saving.
 - **Checks**: forbidden turns (`type=restriction`), missing or doubtful `from`/`to`, missing `public_transport:version=2`, differences to the `route_master`, stops along the way that the route does not have.
+- **What belongs to a stop**: dashed guide lines from the platform to stop position, shelter, bench, waste basket and sidewalk; certain links (same `stop_area`) look different from assumed ones. Notes on contradictions such as `shelter=no` next to a shelter, on `route_ref`, and offers to complete or create a `stop_area`.
 - **Other direction**: both directions of a line together, with the places where they use different streets for no visible reason.
 
 ## Install
@@ -29,6 +30,7 @@ More in the [wiki](https://github.com/WizoneDE/osm-bus-relation/wiki).
 
 - Suggestions only consider the order, connections and oneways of loaded ways. Whether the bus really drives there is for you to check.
 - iD loads turn restrictions and other stops only with the map. The extension says where it could not check, and loads the surroundings of a route on request.
+- Whether a shelter belongs to a platform is judged by distance and side of the road unless a `stop_area` says so. Between two platforms it stays open. “Not found” refers to the map data, not to the place itself.
 - Relations of the older scheme with `forward`/`backward` roles are shown, but not checked.
 - A route that joins a way in its middle needs a split there first; the list says so.
 
@@ -56,6 +58,8 @@ Chrome-Erweiterung für den Editor iD auf openstreetmap.org. Sie zeigt Buslinien
 Beschädigt eine Bearbeitung eine geladene Linie, meldet das Fenster das nach einer kurzen Pause und bietet den Weg zur Reparatur an.
 
 Der Reiter **Prüfung** zeigt verbotenes Abbiegen, fehlende oder zweifelhafte Tags (`from`, `to`, `public_transport:version`), Abweichungen vom `route_master` und Haltestellen am Weg, die in der Linie fehlen. Was mangels geladener Karte nicht geprüft werden konnte, steht dabei. Der Reiter **Gegenrichtung** vergleicht Hin- und Rückweg.
+
+Ein Klick auf eine **Haltestelle** (oder die Auswahl eines Steigs oder Häuschens in iD) zeigt mit gestrichelten Hilfslinien, was dazugehört: Halteposition, Häuschen, Bank, Mülleimer, Gehsteig. Belegte Zuordnungen (gleiche `stop_area`) sehen anders aus als vermutete. Dazu kommen Hinweise auf Widersprüche wie `shelter=no` neben einem Häuschen und auf `route_ref` sowie das Angebot, eine `stop_area` zu ergänzen oder anzulegen. Die Hilfslinien lassen sich im Popup abschalten.
 
 **Bedienung der Liste:** Klick wählt einen Weg, ⇧ einen Bereich, ⌘/Strg einzelne dazu. Zugeklappte Haltestellen öffnen sich, wenn man beim Ziehen kurz darauf wartet. Esc bricht ab.
 

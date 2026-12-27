@@ -8,6 +8,8 @@ const shared = vm.runInNewContext(`${fs.readFileSync(path.join(__dirname, '..', 
 let fail = 0, count = 0;
 const eq = (name, got, want) => { count++; const a = JSON.stringify(got), b = JSON.stringify(want); if (a !== b) { fail++; console.log('FAIL', name, '\n   got ', a, '\n   want', b); } };
 
+const source = (name) => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
+eq('Version im Fenster wie im Manifest', /const VERSION = '([^']+)'/.exec(source('content.js'))?.[1], JSON.parse(source('manifest.json')).version);
 eq('Einstellungen', shared.obrCleanSettings({ enabled: 'x', lang: 'fr' }), shared.OBR_DEFAULTS);
 
 // "A:1-2" = way A from node 1 to 2, ">" = oneway, "o" in front of the nodes = as written.
@@ -226,6 +228,116 @@ eq('ähnlich genug', [['Blumenberg S-Bahn', 'Blumenberg Bahnhof'], ['Chorweiler 
   eq('kein Schaden: geteilt', harm('A:1-9-2 B:2-3', 'A:1-9 N:9-2 B:2-3'), [0, false, false]);
   eq('kein Schaden: aus der Linie genommen', harm('A:1-2 B:2-3', 'A:1-2'), [0, false, false]);
   eq('kein Schaden: war schon kaputt', harm('A:1-2 C:3-4', 'A:1-2 C:3-4'), [0, false, false]);
+}
+
+// Marks: one for each kind of check.
+{
+  const marks = (more) => api.marksFor({ gaps: 0, wrong: 0, road: true, missing: false, stops: 5, misplaced: 0, far: 0, tags: 0, master: 0, turns: null, lacking: 0, near: 0, ...more }).map((m) => `${m.key} ${m.state}${m.count || ''}`).join(', ');
+  eq('Marken: alles gut', marks({}), 'way good, direction good, stops good, tags good');
+  eq('Marken: Haltestelle falsch, Fahrweg gut', marks({ misplaced: 1, road: false }), 'way good, direction open, stops bad1, tags good');
+  eq('Marken: mit Lücke bleibt der Rest offen', marks({ gaps: 2, tags: 1 }), 'way bad2, direction good, stops open, tags warn1');
+  eq('Marken: ohne Haltestellen', marks({ stops: 0 }), 'way good, direction good, stops open, tags good');
+  eq('Marken: unvollständig nur sichere Fehler', [marks({ missing: true, stops: 0 }), marks({ missing: true, wrong: 1 })], ['', 'direction bad1']);
+  eq('Marken: geöffnete Linie', [marks({ turns: { bans: 0, blind: 3 }, near: 0 }), marks({ turns: { bans: 1, blind: 3 }, lacking: 2, near: 4 })],
+    ['way good, direction good, stops good, tags good, turns open', 'way good, direction good, stops good, tags good, turns bad1, lacking warn2, near warn4']);
+  eq('Marken: falsche Reihenfolge, Abstand und Master getrennt', marks({ misplaced: 1, far: 2, master: 1 }), 'way good, direction good, stops bad1, far bad2, tags good, master warn1');
+}
+
+// Stops and what belongs to them: a road along y = 0, platforms to the south (own side) and north, in metres.
+{
+  const metres = (x, y = 0) => [6.9 + x / (Math.cos(51 * Math.PI / 180) * 111195), 51 + y / 111195];
+  const thing = (id, tags, ...points) => ({ id, type: points.length > 1 ? 'way' : 'node', tags, points: points.map((p) => metres(...p)) });
+  const platform = (id, name, ...points) => thing(id, { public_transport: 'platform', ...(name && { name }) }, ...points);
+  const stop = (id, name, x, y = 0) => thing(id, { public_transport: 'stop_position', ...(name && { name }) }, [x, y]);
+  const shelter = (id, x, y, tags = {}) => thing(id, { amenity: 'shelter', ...tags }, [x, y]);
+  const area = (id, members, name = 'Markt') => ({ id, tags: { type: 'public_transport', public_transport: 'stop_area', name }, members: members.split(' ').map((m) => ({ id: m, type: 'node', role: '' })) });
+  const road = { tags: { highway: 'residential' }, points: [metres(-200), metres(200)] };
+  const place = (more) => ({ platforms: [], stops: [], facilities: [], footways: [], roads: [road], areas: [], groups: [], pairs: [], ...more });
+  const links = (world, id = 'p') => { const sides = api.sidesOf(world); return api.linksOf(sides.find((s) => s.platforms.some((p) => p.id === id)), sides, world); };
+  const short = (list) => list.map((l) => `${l.thing.id} ${l.certainty} ${l.why}`);
+  const P = platform('p', 'Markt', [0, -5]), Q = platform('q', 'Markt', [0, 5]);
+
+  eq('Ausstattung', [{ amenity: 'shelter' }, { amenity: 'shelter', shelter_type: 'picnic_shelter' }, { amenity: 'bench' }, { amenity: 'waste_basket' }, { amenity: 'vending_machine', vending: 'cigarettes' }, { amenity: 'vending_machine', vending: 'public_transport_tickets' }, { shop: 'yes' }].map(api.facilityOf), ['shelter', null, 'bench', 'bin', null, 'tickets', null]);
+  eq('kürzester Abstand', [Math.round(api.shortest([metres(0, -5)], road.points).distance), api.shortest([], road.points)], [5, null]);
+  eq('quert die Straße', [[metres(0, -5), metres(0, 5)], [metres(0, -5), metres(9, -2)], [metres(0, -5), metres(0, 0)]].map((l) => api.crossesRoad(l, [road])), [true, false, false]);
+
+  const names = (sides) => sides.map((s) => s.platforms.map((p) => p.id).join('+'));
+  eq('Mast und Steigfläche', names(api.sidesOf(place({ platforms: [platform('w', 'Markt', [-5, -6], [5, -6]), P, Q] }))), ['w+p', 'q']);
+  eq('Mast mit anderem Namen', names(api.sidesOf(place({ platforms: [platform('w', 'Kirche', [-5, -6], [5, -6]), P] }))), ['w', 'p']);
+  eq('zwei Steigflächen bleiben getrennt', names(api.sidesOf(place({ platforms: [platform('v', 'Markt', [-9, -6], [-1, -6]), platform('w', 'Markt', [1, -6], [9, -6])] }))), ['v', 'w']);
+
+  eq('Häuschen am Steig ist vermutet', short(links(place({ platforms: [P, Q], facilities: [shelter('h', 3, -7)] }))), ['h guess near']);
+  eq('Häuschen gegenüber', short(links(place({ platforms: [P, Q], facilities: [shelter('h', 3, 7)] }))), []);
+  eq('Häuschen zu weit weg', short(links(place({ platforms: [P], facilities: [shelter('h', 30, -7)] }))), []);
+  eq('Häuschen in derselben stop_area', short(links(place({ platforms: [P, Q], facilities: [shelter('h', 3, -7)], areas: [area('a', 'p q h')] }))), ['h sure area']);
+  eq('… gehört trotzdem nur zum nahen Steig', short(links(place({ platforms: [P, Q], facilities: [shelter('h', 3, -7)], areas: [area('a', 'p q h')] }), 'q')), []);
+  eq('Häuschen einer anderen stop_area', short(links(place({ platforms: [P], facilities: [shelter('h', 3, -7)], areas: [area('b', 'x h', 'Kirche')] }))), []);
+  const bays = { platforms: [P, platform('r', 'Markt', [10, -5])], facilities: [shelter('h', 5, -7)] };
+  eq('Häuschen zwischen zwei Steigen bleibt offen', [short(links(place(bays))), short(links(place(bays), 'r'))], [['h unclear near'], ['h unclear near']]);
+  eq('… auch in derselben stop_area', short(links(place({ ...bays, areas: [area('a', 'p r h')] }))), ['h unclear area']);
+  eq('Häuschen klar am Nachbarsteig', short(links(place({ ...bays, facilities: [shelter('h', 10, -6)] }))), []);
+  eq('Häuschen mit fremdem Namen', short(links(place({ platforms: [P], facilities: [shelter('h', 3, -7, { name: 'Grillhütte' })] }))), []);
+
+  eq('Halteposition der stop_area', short(links(place({ platforms: [P, Q], stops: [stop('s', 'Markt', 1), stop('t', 'Markt', 30)], areas: [area('a', 'p q s t')] }))), ['s sure area']);
+  eq('Halteposition nach Name', short(links(place({ platforms: [P], stops: [stop('s', 'Markt', 20)] }))), ['s guess name']);
+  eq('Halteposition mit anderem Namen', short(links(place({ platforms: [P], stops: [stop('s', 'Kirche', 5)] }))), []);
+  eq('Halteposition nach der Linie', short(links(place({ platforms: [P, Q], stops: [stop('s', 'Markt', 1), stop('t', 'Markt', 30)], pairs: [['p', 't'], ['q', 's']] }))), ['t guess route']);
+  eq('Halteposition, die Linien nur gegenüber führen', short(links(place({ platforms: [P, Q], stops: [stop('t', 'Markt', 30)], pairs: [['q', 't']] }))), []);
+  eq('zwei gleich nahe Haltepositionen', short(links(place({ platforms: [P], stops: [stop('s', 'Markt', 9), stop('t', 'Markt', -9)] }))), ['s unclear name', 't unclear name']);
+
+  // Bus station: several bays along one platform, all in one stop_area.
+  const bay = (id, ref, x, more = {}) => thing(id, { public_transport: 'platform', name: 'Markt', ...(ref && { local_ref: ref }), ...more }, [x, -5]);
+  const halt = (id, ref, x) => thing(id, { public_transport: 'stop_position', name: 'Markt', ...(ref && { local_ref: ref }) }, [x, 0]);
+  const box = (id, tags, x1, x2) => thing(id, tags, [x1, -9], [x2, -9], [x2, -4], [x1, -4], [x1, -9]);
+  const long = box('w', { public_transport: 'platform', name: 'Markt', bench: 'yes' }, -40, 40);
+  const station = place({ platforms: [long, bay('k', 'K', -30), bay('l', 'L', 0), bay('m', 'M', 30)], stops: [halt('sk', 'K', -10), halt('sl', 'L', -28), halt('sm', 'M', 31)],
+    facilities: [box('h1', { amenity: 'shelter' }, -35, -25), box('h2', { amenity: 'shelter' }, -5, 35), box('z', { amenity: 'bus_station' }, -60, 60)], areas: [area('a', 'w k l m sk sl sm h1 h2 z')] });
+  eq('Punkt in der Fläche', [api.shortest([metres(0, -6)], long.points).distance, Math.round(api.shortest([metres(0, 0)], long.points).distance)], [0, 4]);
+  eq('mehrere Masten an einer Fläche', api.sidesOf(station).map((s) => [s.ref, names([s])[0], s.shared.map((p) => p.id).join()]), [['K', 'k', 'w'], ['L', 'l', 'w'], ['M', 'm', 'w']]);
+  eq('… jeder mit seinem Häuschen und seiner Halteposition', ['k', 'l', 'm'].map((id) => short(links(station, id)).sort()), [
+    ['h1 sure area', 'sk sure area', 'z sure whole'], ['h2 sure area', 'sl sure area', 'z sure whole'], ['h2 sure area', 'sm sure area', 'z sure whole']]);
+  eq('gleiche Kennung: ein Steig', names(api.sidesOf(place({ platforms: [long, bay('k', 'K', -30), bay('l', 'K', 30)] }))), ['w+k+l']);
+  eq('Masten ohne Kennung', [names(api.sidesOf(place({ platforms: [long, bay('k', '', 0), bay('l', '', 30)] }))), names(api.sidesOf(place({ platforms: [long, bay('k', '', 0), bay('l', '', 6)] }))),
+    names(api.sidesOf(place({ platforms: [long, bay('k', '', 0), bay('l', '', 6)], pairs: [['k', 's'], ['l', 't']] })))], [['k', 'l'], ['w+k+l'], ['k', 'l']]);
+  eq('Kennung ohne stop_area', short(links(place({ platforms: [bay('p', 'A', 0)], stops: [halt('s', 'B', 1), halt('t', 'A', 12)] }))), ['t guess ref']);
+
+  const walk = thing('g', { highway: 'footway', footway: 'sidewalk' }, [-50, -6], [50, -6]);
+  eq('Gehsteig am Mast, nicht an der Steigfläche', [short(links(place({ platforms: [P], footways: [walk] }))), short(links(place({ platforms: [platform('p', 'Markt', [-5, -6], [5, -6])], footways: [walk] })))], [['g guess near'], []]);
+  eq('sidewalk an der Straße', [[{ sidewalk: 'both' }, 1], [{ sidewalk: 'left' }, -1], [{ 'sidewalk:right': 'yes' }, -1], [{ sidewalk: 'no' }, 1], [{}, 1], [{ sidewalk: 'both' }, 0]].map(([t, s]) => api.sidewalkAt(t, s)), [true, false, true, false, null, null]);
+  eq('sidewalk auf der Seite des Steigs', [P, Q].map((p) => api.sidewalkOfRoad({ platforms: [p], name: '' }, [{ ...road, tags: { sidewalk: 'right' } }])), [true, false]);
+
+  const site = (world, id = 'p') => { const sides = api.sidesOf(world), side = sides.find((s) => s.platforms.some((p) => p.id === id)), list = api.linksOf(side, sides, world); return { side, sides, list, equipment: api.equipmentOf(side, list) }; };
+  const clash = (tags, facilities, more = {}) => site(place({ platforms: [{ ...P, tags: { ...P.tags, ...tags } }, ...(more.platforms ?? [])], facilities, areas: more.areas ?? [] })).equipment.filter((e) => e.clash).map((e) => `${e.key} ${e.clash}`);
+  eq('shelter=no neben Häuschen', clash({ shelter: 'no' }, [shelter('h', 1, -7)]), ['shelter object']);
+  eq('kein Widerspruch', [clash({ shelter: 'yes' }, [shelter('h', 1, -7)]), clash({}, [shelter('h', 1, -7)]), clash({ shelter: 'yes' }, []), clash({ shelter: 'no' }, [])], [[], [], [], []]);
+  eq('kein Widerspruch bei zweifelhafter Zuordnung', [clash({ shelter: 'no' }, [shelter('h', 5, -7)], { platforms: bays.platforms.slice(1) }), clash({ shelter: 'no' }, [shelter('h', 12, -7)])], [[], []]);
+  eq('Widerspruch durch gemeinsame stop_area', clash({ shelter: 'no' }, [shelter('h', 12, -7)], { areas: [area('a', 'p h')] }), ['shelter object']);
+  eq('Mast und Steig widersprechen sich', clash({ bench: 'yes' }, [], { platforms: [{ ...platform('w', 'Markt', [-5, -6], [5, -6]), tags: { public_transport: 'platform', name: 'Markt', bench: 'no' } }] }), ['bench tags']);
+
+  const overview = (world, inArea = false, sidewalk = null) => { const s = site(world), o = api.overviewOf(s.side, s.list, s.equipment, inArea, sidewalk); return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v.map((e) => e.key + (e.how ? `:${e.how}` : '')).join(' ')])); };
+  eq('Übersicht: bloßer Mast', overview(place({ platforms: [P] })), { found: '', denied: '', missing: 'stop waiting shelter bench bin stop_area', untagged: 'lit tactile_paving wheelchair board' });
+  eq('Übersicht: ausgestattet', overview(place({ platforms: [{ ...P, tags: { ...P.tags, bin: 'yes', bench: 'no', lit: 'yes', wheelchair: 'limited' } }], stops: [stop('s', 'Markt', 0)], facilities: [shelter('h', 1, -7, { bench: 'yes' })] }), true, true),
+    { found: 'stop:name waiting:road shelter:near bench:shelter bin:tag lit:tag wheelchair:tag stop_area:relation', denied: '', missing: '', untagged: 'tactile_paving board' });
+  eq('Übersicht: laut Steig nicht da', overview(place({ platforms: [{ ...P, tags: { ...P.tags, shelter: 'no', bench: 'separate' } }] }), false, false).denied, 'waiting shelter');
+
+  const areas = (world, id = 'p') => { const s = site(world, id), f = api.areaFinding(s.side, s.sides, world); return f && [f.kind, f.area, f.members.map((m) => `${m.role} ${m.id}`).join(), f.minor]; };
+  const S = stop('s', 'Markt', 1);
+  eq('stop_area vollständig', areas(place({ platforms: [P, Q], stops: [S], areas: [area('a', 'p q s')] })), null);
+  eq('Halteposition fehlt in der stop_area', areas(place({ platforms: [P], stops: [S], areas: [area('a', 'p')] })), ['part', 'a', 'stop s', false]);
+  eq('Steig fehlt in der stop_area', areas(place({ platforms: [P], stops: [S], areas: [area('a', 's')] })), ['part', 'a', 'platform p', false]);
+  eq('nur der Mast fehlt', areas(place({ platforms: [platform('w', 'Markt', [-5, -6], [5, -6]), P], stops: [S], areas: [area('a', 'w s')] })), ['part', 'a', 'platform p', true]);
+  eq('stop_area der Gegenrichtung', areas(place({ platforms: [P, Q], areas: [area('a', 'q')] })), ['part', 'a', 'platform p', false]);
+  eq('keine stop_area: beide Richtungen, mit Ausstattung', areas(place({ platforms: [P, Q], stops: [S], facilities: [shelter('h', 1, -7)] })), ['none', '', 'stop s,platform p,platform q, h', false]);
+  eq('keine stop_area: fremder Steig bleibt draußen', areas(place({ platforms: [P, platform('k', 'Kirche', [30, -5])] })), ['none', '', 'platform p', false]);
+  eq('ohne Namen kein Angebot', areas(place({ platforms: [platform('p', '', [0, -5])] })), null);
+  eq('zwei stop_areas', [areas(place({ platforms: [P], stops: [S], areas: [area('a', 'p'), area('b', 's')] }))[0], areas(place({ platforms: [P], stops: [S], areas: [area('a', 'p s'), area('b', 'p')] }))], ['split', null]);
+  eq('stop_area_group statt stop_area', [areas(place({ platforms: [P, Q], groups: [area('g', 'q')] })), areas(place({ platforms: [P], groups: [area('g', 'p')], areas: [area('a', 'p')] }))], [['group', 'g', '', false], null]);
+  eq('zweifelhafte Halteposition wird nicht ergänzt', areas(place({ platforms: [P], stops: [stop('s', 'Markt', 9), stop('t', 'Markt', -9)], areas: [area('a', 'p')] })), null);
+
+  const refs = (value, numbers, maybe) => { const f = api.refFinding({ platforms: [{ ...P, tags: value ? { route_ref: value } : {} }], name: 'Markt' }, numbers, maybe); return f && [f.untagged.join(), f.unknown.join()]; };
+  eq('route_ref', [refs('120;121', ['121', '120']), refs('120', ['120', '125']), refs('120;126', ['120']), refs('', ['120']), refs('n 1, 120', ['120', 'N1'])], [null, ['125', ''], ['', '126'], null, null]);
+  eq('route_ref: Schreibweisen', [refs('5/15;160(A);Flixbus 030', ['5', '15', '160', '030']), refs('5/15', ['5']), refs('1', ['11'])], [null, ['', '15'], ['11', '1']]);
+  eq('route_ref: Linie nur mit Halteposition', refs('120;126', ['120'], ['126', '127']), null);
 }
 
 console.log(fail ? `${fail} von ${count} fehlgeschlagen` : `alle ${count} Prüfungen bestanden`);
