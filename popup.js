@@ -8,19 +8,19 @@
 
 const POPUP_TEXT = {
   de: {
-    enabled: 'Buslinien prüfen', line: 'Geöffnete Linie auf der Karte zeichnen', halts: 'Haltestellen mit Nummern zeichnen', lang: 'Sprache',
+    enabled: 'Buslinien prüfen', line: 'Geöffnete Linie auf der Karte zeichnen', halts: 'Haltestellen mit Nummern zeichnen', watch: 'Beschädigte Linien sofort melden', lang: 'Sprache',
     hint: 'Im Editor eine Straße wählen und im Fenster „Buslinien“ eine Linie öffnen.',
     footer: 'Verschieben ändert die Relation nur in deiner laufenden iD-Bearbeitung. Hochgeladen wird erst, wenn du in iD speicherst.',
   },
   en: {
-    enabled: 'Check bus routes', line: 'Draw the opened route on the map', halts: 'Draw its stops with numbers', lang: 'Language',
+    enabled: 'Check bus routes', line: 'Draw the opened route on the map', halts: 'Draw its stops with numbers', watch: 'Report broken routes at once', lang: 'Language',
     hint: 'Select a road in the editor and open a route in the “Bus routes” window.',
     footer: 'Moving ways only changes the relation in your current iD session. Nothing is uploaded until you save in iD.',
   },
 };
 
-/** On/off switches; each id equals its settings key. @type {Array<'enabled'|'line'|'halts'>} */
-const SWITCHES = ['enabled', 'line', 'halts'];
+/** On/off switches; each id equals its settings key. @type {Array<'enabled'|'line'|'halts'|'watch'>} */
+const SWITCHES = ['enabled', 'line', 'halts', 'watch'];
 
 /**
  * Element by id, checked to be an input (fails loudly if popup.html changes).

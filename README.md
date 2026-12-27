@@ -13,7 +13,9 @@ Chrome extension for the [iD editor](https://github.com/openstreetmap/iD) on ope
 - **Route on the map** with driving direction, numbered stops, gaps (red) and ways that probably stand in the wrong place (orange).
 - **Scrollable list of stops** with the ways between them. Drag one or more ways to their place; while dragging you see whether they fit there. Stops have a tab of their own for their order.
 - **Suggestions**, applied with one click: move ways, add missing ways, replace the wrong carriageway, remove surplus ways, sort stops, add missing roles.
-- **Reminder before saving** if your edits have broken a route.
+- **Notice right after an edit** that has broken a route, and again before saving.
+- **Checks**: forbidden turns (`type=restriction`), missing or doubtful `from`/`to`, missing `public_transport:version=2`, differences to the `route_master`, stops along the way that the route does not have.
+- **Other direction**: both directions of a line together, with the places where they use different streets for no visible reason.
 
 ## Install
 
@@ -26,6 +28,7 @@ More in the [wiki](https://github.com/WizoneDE/osm-bus-relation/wiki).
 ## Limits
 
 - Suggestions only consider the order, connections and oneways of loaded ways. Whether the bus really drives there is for you to check.
+- iD loads turn restrictions and other stops only with the map. The extension says where it could not check, and loads the surroundings of a route on request.
 - Relations of the older scheme with `forward`/`backward` roles are shown, but not checked.
 - A route that joins a way in its middle needs a split there first; the list says so.
 
@@ -49,6 +52,10 @@ Chrome-Erweiterung für den Editor iD auf openstreetmap.org. Sie zeigt Buslinien
 2. Ist die Linie nicht vollständig geladen, auf **Jetzt nachladen** klicken.
 3. Vorschlag mit **Zeigen** auf der Karte prüfen und **Übernehmen**, oder die Wege in der Liste an die richtige Stelle ziehen. Beim Ziehen steht an der Einfügemarke, ob es dort passt.
 4. In iD speichern.
+
+Beschädigt eine Bearbeitung eine geladene Linie, meldet das Fenster das nach einer kurzen Pause und bietet den Weg zur Reparatur an.
+
+Der Reiter **Prüfung** zeigt verbotenes Abbiegen, fehlende oder zweifelhafte Tags (`from`, `to`, `public_transport:version`), Abweichungen vom `route_master` und Haltestellen am Weg, die in der Linie fehlen. Was mangels geladener Karte nicht geprüft werden konnte, steht dabei. Der Reiter **Gegenrichtung** vergleicht Hin- und Rückweg.
 
 **Bedienung der Liste:** Klick wählt einen Weg, ⇧ einen Bereich, ⌘/Strg einzelne dazu. Zugeklappte Haltestellen öffnen sich, wenn man beim Ziehen kurz darauf wartet. Esc bricht ab.
 

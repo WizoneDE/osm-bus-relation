@@ -11,11 +11,12 @@
  * @property {boolean} enabled   Show the panel at all.
  * @property {boolean} line      Draw the opened route on the map.
  * @property {boolean} halts     Draw its stops with their numbers.
+ * @property {boolean} watch     Report routes right after an edit has broken them.
  * @property {'de'|'en'} lang    Language of popup and panel.
  */
 
 /** Default settings, used until the user changes something. @type {Readonly<Settings>} */
-const OBR_DEFAULTS = Object.freeze({ enabled: true, line: true, halts: true, lang: 'de' });
+const OBR_DEFAULTS = Object.freeze({ enabled: true, line: true, halts: true, watch: true, lang: 'de' });
 
 /**
  * Turns whatever came out of storage or a message into valid Settings.
@@ -25,7 +26,7 @@ const OBR_DEFAULTS = Object.freeze({ enabled: true, line: true, halts: true, lan
 function obrCleanSettings(input) {
   /** @type {Record<string, unknown>} */
   const s = input && typeof input === 'object' ? /** @type {Record<string, unknown>} */ (input) : {};
-  /** @param {'enabled'|'line'|'halts'} key */
+  /** @param {'enabled'|'line'|'halts'|'watch'} key */
   const bool = (key) => (typeof s[key] === 'boolean' ? /** @type {boolean} */ (s[key]) : OBR_DEFAULTS[key]);
-  return { enabled: bool('enabled'), line: bool('line'), halts: bool('halts'), lang: s.lang === 'en' ? 'en' : 'de' };
+  return { enabled: bool('enabled'), line: bool('line'), halts: bool('halts'), watch: bool('watch'), lang: s.lang === 'en' ? 'en' : 'de' };
 }
