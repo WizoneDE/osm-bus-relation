@@ -21,6 +21,9 @@
   .row.disabled { opacity: .45; pointer-events: none; }
   .hint { color: var(--muted); font-size: 11px; padding: 0 0 4px 14px; }
 
+  .badge { display: inline-block; background: #b45309; color: #fff; border-radius: 4px; padding: 1px 7px; font-size: 11px; font-weight: 700; margin-top: 4px; }
+  .warning { border-left: 3px solid #b45309; padding: 2px 0 2px 8px; margin: 2px 0 6px; font-size: 12px; }
+
   /* On/off switch */
   .sw { position: relative; width: 34px; height: 20px; flex: none; }
   .sw input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
@@ -66,6 +69,15 @@
     <span class="sw"><input type="checkbox" id="watch"><span></span></span>
   </div>
   <div class="hint" data-i18n="hint"></div>
+</section>
+
+<section>
+  <span class="badge" data-i18n="trial"></span>
+  <div class="row" data-needs="enabled">
+    <label for="convert" data-i18n="convert"></label>
+    <span class="sw"><input type="checkbox" id="convert" aria-describedby="convert-hint"><span></span></span>
+  </div>
+  <div class="warning" id="convert-hint" data-i18n="convertHint"></div>
 </section>
 
 <section>

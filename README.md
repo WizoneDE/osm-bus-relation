@@ -14,6 +14,8 @@ Chrome extension for the [iD editor](https://github.com/openstreetmap/iD) on ope
 - **Scrollable list of stops** with the ways between them. Drag one or more ways to their place; while dragging you see whether they fit there. Stops have a tab of their own for their order.
 - **Suggestions**, applied with one click: move ways, add missing ways, replace the wrong carriageway, remove surplus ways, sort stops, add missing roles.
 - **Notice right after an edit** that has broken a route, and again before saving.
+- **Old and new scheme**: each route is labelled (`public_transport:version`). Relations of the old scheme, with all directions in one relation, are checked as a network: do the ways hang together, and can each be reached and left again? Missing roads such as the opposite carriageway are suggested.
+- **Converting to version 2 (experimental, off by default)**: switch it on in the popup of the extension. For a relation of the old scheme an assistant opens in a large window of its own, with map, stops, ways, tags and checks. It drafts one relation for each direction, helps to find variants, and checks every draft like any other route. Nothing changes until you apply it; then it is one undoable step, the new relations are checked again, and the old relation lives on as the first direction. It works from the map alone, so check everything thoroughly before you save. [How to use it](https://github.com/WizoneDE/osm-bus-relation/wiki/Converting-to-Version-2)
 - **Checks**: forbidden turns (`type=restriction`), missing or doubtful `from`/`to`, missing `public_transport:version=2`, differences to the `route_master`, stops along the way that the route does not have.
 - **What belongs to a stop**: dashed guide lines from the platform to stop position, shelter, bench, waste basket and sidewalk; certain links (same `stop_area`) look different from assumed ones. Notes on contradictions such as `shelter=no` next to a shelter, on `route_ref`, and offers to complete or create a `stop_area`.
 - **Other direction**: both directions of a line together, with the places where they use different streets for no visible reason.
@@ -31,12 +33,13 @@ More in the [wiki](https://github.com/WizoneDE/osm-bus-relation/wiki).
 - Suggestions only consider the order, connections and oneways of loaded ways. Whether the bus really drives there is for you to check.
 - iD loads turn restrictions and other stops only with the map. The extension says where it could not check, and loads the surroundings of a route on request.
 - Whether a shelter belongs to a platform is judged by distance and side of the road unless a `stop_area` says so. Between two platforms it stays open. “Not found” refers to the map data, not to the place itself.
-- Relations of the older scheme with `forward`/`backward` roles are shown, but not checked.
+- In relations of the old scheme, order, turn restrictions and missing stops are not checked.
+- The assistant finds a way between two ends, it does not know the timetable. Which variants exist, and where the bus stops, is for you to decide. Loading the surroundings of a long route takes a few minutes. Its map shows tiles of tile.openstreetmap.org; the *Map* button switches them off.
 - A route that joins a way in its middle needs a split there first; the list says so.
 
 ## Development
 
-Plain JavaScript without a build step. `node dev/test.js` tests the route logic, including a real case from OpenStreetMap (`dev/changeset-193796063.json`, © OpenStreetMap contributors, ODbL). `node dev/build-icons.js` renders the icons.
+Plain JavaScript without a build step. `content.js` holds the panel and the checks, `migrate.js` the assistant. `node dev/test.js` tests the route logic, including a real case from OpenStreetMap (`dev/changeset-193796063.json`, © OpenStreetMap contributors, ODbL). `node dev/build-icons.js` renders the icons.
 
 Member order follows the [public transport documentation](https://wiki.openstreetmap.org/wiki/Public_transport) in the OSM wiki; the checks are inspired by JOSM's [PT Assistant](https://wiki.openstreetmap.org/wiki/JOSM/Plugins/PT_Assistant) (no code taken from it).
 
@@ -58,6 +61,10 @@ Chrome-Erweiterung für den Editor iD auf openstreetmap.org. Sie zeigt Buslinien
 Beschädigt eine Bearbeitung eine geladene Linie, meldet das Fenster das nach einer kurzen Pause und bietet den Weg zur Reparatur an.
 
 Der Reiter **Prüfung** zeigt verbotenes Abbiegen, fehlende oder zweifelhafte Tags (`from`, `to`, `public_transport:version`), Abweichungen vom `route_master` und Haltestellen am Weg, die in der Linie fehlen. Was mangels geladener Karte nicht geprüft werden konnte, steht dabei. Der Reiter **Gegenrichtung** vergleicht Hin- und Rückweg.
+
+Jede Linie trägt ein Schild **neues** oder **altes Schema** (`public_transport:version`). Im alten Schema stehen alle Richtungen in einer Relation. Dort wird statt der Reihenfolge das Netz geprüft: Hängen die Wege zusammen, und ist jeder hin und zurück erreichbar? Fehlende Straßen wie die Gegenfahrbahn werden vorgeschlagen.
+
+**In Version 2 umwandeln (experimentell, ab Werk aus):** im Popup der Erweiterung einschalten. Der Knopf öffnet für solche Relationen einen Assistenten in einem eigenen großen Fenster mit Karte, Haltestellen, Fahrweg, Tags und Prüfung. Er entwirft je Richtung eine Relation, hilft bei Varianten und prüft jeden Entwurf wie jede andere Linie. Geändert wird erst beim Übernehmen, in einem Schritt, der sich rückgängig machen lässt; danach werden die neuen Relationen noch einmal geprüft. Die alte Relation lebt als erste Richtung weiter. Welche Varianten es gibt und wo der Bus hält, entscheidest du. Der Entwurf stammt nur aus der Karte: Prüfe alles gründlich, bevor du speicherst. [Anleitung](https://github.com/WizoneDE/osm-bus-relation/wiki/In-Version-2-umwandeln)
 
 Ein Klick auf eine **Haltestelle** (oder die Auswahl eines Steigs oder Häuschens in iD) zeigt mit gestrichelten Hilfslinien, was dazugehört: Halteposition, Häuschen, Bank, Mülleimer, Gehsteig. Belegte Zuordnungen (gleiche `stop_area`) sehen anders aus als vermutete. Dazu kommen Hinweise auf Widersprüche wie `shelter=no` neben einem Häuschen und auf `route_ref` sowie das Angebot, eine `stop_area` zu ergänzen oder anzulegen. Die Hilfslinien lassen sich im Popup abschalten.
 

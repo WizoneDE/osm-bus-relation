@@ -10,6 +10,7 @@ const eq = (name, got, want) => { count++; const a = JSON.stringify(got), b = JS
 
 const source = (name) => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
 eq('Version im Fenster wie im Manifest', /const VERSION = '([^']+)'/.exec(source('content.js'))?.[1], JSON.parse(source('manifest.json')).version);
+eq('Umwandeln ist ab Werk aus und nur ausdrücklich an', [{}, { convert: 'ja' }, { convert: true }].map((x) => shared.obrCleanSettings(x).convert), [false, false, true]);
 eq('Einstellungen', shared.obrCleanSettings({ enabled: 'x', lang: 'fr' }), shared.OBR_DEFAULTS);
 
 // "A:1-2" = way A from node 1 to 2, ">" = oneway, "o" in front of the nodes = as written.
@@ -82,7 +83,74 @@ eq('gleiche Straße hin und zurück', halts('s1 s2 s3 p2 p1', [...lines, ...[...
 
 eq('Einbahn für Busse frei', [api.directions({ oneway: 'yes', 'oneway:bus': 'no' }, true), api.directions({ oneway: 'yes', busway: 'opposite_lane' }, true), api.directions({ oneway: '-1' }, true)].map((d) => [d.forward, d.backward]), [[true, true], [true, true], [false, true]]);
 eq('altes Schema', [api.isOldScheme({}, [{ type: 'way', role: 'forward', id: 'a' }]), api.isOldScheme({ 'public_transport:version': '2' }, [{ type: 'way', role: 'forward', id: 'a' }])], [true, false]);
+eq('Schema', [[{ 'public_transport:version': '2' }, ''], [{ 'public_transport:version': '1' }, ''], [{}, 'backward_stop'], [{}, 'alternate_backward'], [{}, 'stop']].map(([tags, role]) => api.schemeOf(tags, [{ type: 'node', role, id: 'a' }])), ['new', 'old', 'old', 'old', 'unknown']);
+eq('Rollen des alten Schemas', ['forward_stop', 'alternate_backward_stop', 'backward:stop:3', 'platform_exit_only', 'forward', '', 'bus_stop'].map(api.kindOf), ['stop', 'stop', 'stop', 'platform', null, null, null]);
 
+// Older scheme: a network in no particular order.
+const net = (text) => { const { net: n } = api.analyseNet(items(text), true); return n && [n.directed, n.problems.map((p) => [p.kind, p.at.join()])]; };
+eq('Netz: Reihenfolge egal', net('C:3-4 A:1-2 D:3-9 B:2-3'), [true, []]);
+eq('Netz: getrennte Fahrbahnen', net('A:1-2 B:2>5>3 E:3>6>2 C:3-4 F:4-7'), [true, []]);
+eq('Netz: Stück ohne Verbindung', net('A:1-2 X:8-9 B:2-3 C:3-4 Y:9-10'), [true, [['apart', '1,4']]]);
+eq('Netz: Gegenfahrbahn fehlt', net('A:1-2 F:2-3 G:3-4 B:5>2 L:6>5 M:5>6'), [true, [['noWayIn', '3,4,5']]]);
+eq('Netz: kein Weg zurück', net('A:1-2 F:2-3 G:3-4 B:2>5 C:5>6'), [true, [['noWayOut', '3,4']]]);
+eq('Netz: zwei Stellen am selben Knoten', net('A:1-2 F:2-3 G:3-4 H:4-7 B:5>2 C:6>2')[1].length, 2);
+eq('Netz: nur eine Richtung', net('A:1-2 C:3-4 B:2>3 D:4>5 E:5>6 F:6>7')[0], false);
+eq('Netz: eine Fahrt am Stück ist in Ordnung', net('A:1-2 B:2>3 C:3-4'), [true, []]);
+eq('Netz: nicht geladen', net('A:1-2 B C:3-4'), null);
+{
+  const mend = (text, extra) => {
+    const list = items(text), more = items(extra).map((x) => x.way);
+    const [s] = api.suggestNet(list, true, api.analyseNet(list, true), { lengthOf: () => 50, waysAt: (n) => [...list.map((x) => x.way), ...more].filter((w) => w.nodes.includes(n)) });
+    return s ? [s.unique, ids(s.added), s.after.net.problems.length] : null;
+  };
+  eq('Netz: Gegenfahrbahn wird ergänzt', mend('A:1-2 F:2-3 G:3-4 B:5>2 L:6>5 M:5>6', 'N:2>7 O:7>5'), [false, 'NO', 0]);
+  eq('Netz: Verbindung zu einem losen Stück', mend('A:1-2 B:2-3 X:8-9', 'N:3-8'), [false, 'N', 0]);
+  eq('Netz: Hin- und Rückweg zu einem losen Stück', mend('A:1-2 B:2-3 C:2-4 X:8-9', 'N:3>8 O:8>3'), [false, 'NO', 0]);
+  eq('Netz: kein Umweg für einen überzähligen Rest', mend('A:1-2 F:2-3 G:3-4 H:4-10 B:5>2 L:6>5 M:5>6 Z:9>6', 'N:2>5 P:2>7 Q:7>8 R:8>9'), [false, 'N', 1]);
+  eq('Netz: kein Vorschlag ohne Straße', mend('A:1-2 B:2-3 X:8-9', 'N:20-21'), null);
+}
+{
+  const marks = (net2) => api.marksForNet({ net: net2, missing: false, far: 0, tags: 0, master: 0, near: 0 }).map((m) => `${m.key} ${m.state} ${m.count}`);
+  eq('Marken im alten Schema', marks({ directed: true, problems: [{ kind: 'apart', at: [1] }, { kind: 'noWayIn', at: [2] }] }), ['net bad 1', 'reach warn 1', 'tags good 0']);
+  eq('Marken: Richtung offen', marks({ directed: false, problems: [] }), ['net good 0', 'reach open 0', 'tags good 0']);
+}
+
+
+// Assistant for turning the older scheme into version 2.
+{
+  const migrate = require('../migrate.js'), m = migrate.logic(api);
+  const roads = (text, extra = '', more = {}) => {
+    const own = items(text).map((x) => x.way), all = [...own, ...(extra ? items(extra).map((x) => x.way) : [])];
+    return { waysAt: (n) => all.filter((w) => w.nodes.includes(n)), wayOf: (id) => all.find((w) => w.id === id) ?? null, lengthOf: () => 100, own: new Set(own.map((w) => w.id)), road: true, others: true, ...more };
+  };
+  const way = (via, ...rest) => m.plan(via, roads(...rest))?.ways.map((w) => w.id).join('') ?? null;
+  const dual = 'D:4-5 A:1-2 B:2>3 C:3-4 E:3>2';
+  eq('Hinweg aus dem Netz', way(['A', 'D'], dual), 'ABCD');
+  eq('Rückweg über die andere Fahrbahn', way(['D', 'A'], dual), 'DCEA');
+  eq('Umweg über einen Zwischenpunkt', way(['A', 'X', 'C'], 'A:1-2 B:2-3 C:3-4 X:2-7 Y:7-3'), 'AXYC');
+  eq('Stich: hin, wenden, zurück', way(['A', 'S', 'C'], 'A:1-2 C:2-3 S:2-9'), 'ASSC');
+  eq('Kreisverkehr im Netz', way(['A', 'C'], 'A:1-2 R:2-7-8-2 C:8-4'), 'ARC');
+  eq('Loch mit fremder Straße geschlossen', [way(['A', 'C'], 'A:1-2 C:3-4', 'N:2-3'), way(['A', 'C'], 'A:1-2 C:3-4', 'N:2-3', { others: false })], ['ANC', null]);
+  eq('eigene Wege gehen vor', way(['A', 'C'], 'A:1-2 B:2-5 E:5-3 C:3-4', 'N:2-3'), 'ABEC');
+  eq('Anschluss mitten im Weg geht nur zur Not', way(['A', 'C'], 'A:1-2 B:2-3-9 C:3-4'), 'ABC');
+  eq('Abbiegeverbot wird umfahren', way(['A', 'C'], 'A:1-2 C:2-3 X:2-7 Y:7-3', '', { forbidden: (a, n, b) => a === 'A' && b === 'C' }), 'AXYC');
+  eq('Zwischenpunkt an der günstigsten Stelle', m.through(['A', 'B', 'D'], 'C', roads('A:1-2 B:2-3 C:3-4 D:4-5')).via.join(''), 'ABCD');
+  {
+    const net3 = roads('A:1-2 B:2-3 C:3-4 X:2-7 Y:7-8 Z:8-3 W:7-9'), pick = (names) => [...names].map((id) => net3.wayOf(id));
+    eq('Variante nimmt die ganze Gruppe mit, aber keinen Stich', m.along(['A', 'C'], pick('XYZW'), { ...net3, lengthOf: (w) => (w.id === 'W' ? 10 : 100) }).plan.ways.map((w) => w.id).join(''), 'AXYZC');
+  }
+  eq('kein Weg', way(['A', 'C'], 'A:1-2 C:3-4'), null);
+  const own = (text) => items(text).map((x) => x.way);
+  eq('Enden des Netzes', m.farthest(own('B:2-3 A:1-2 Q:0-1 C:3-4 S:2-9 D:4-5 X:20-21'), () => 100).map((w) => w.id).sort().join(''), 'DQ');
+  eq('übrige Wege in Gruppen', m.leftOver(own('A:1-2 X:2-7 B:2-3 Y:7-8 Z:3-9'), new Set(['A', 'B']), () => 100).map((g) => g.ways.map((w) => w.id).join('')), ['XY', 'Z']);
+  eq('Stelle zum Teilen', [m.touch(...items('A:1-2-3 B:2-9')), m.touch(...items('A:1-2 B:2-9')), m.touch(...items('A:1-2 B:8-9'))], [{ node: '2', ways: ['A'] }, null, null]);
+  eq('Richtung nach Ortsnamen', [m.orientation([at(0), at(9000)], [at(200)], []), m.orientation([at(0), at(9000)], [], [at(100)]), m.orientation([at(0), at(9000)], [], [])], [1, -1, 0]);
+  const old = { type: 'route', route: 'bus', ref: '420', name: 'Bus 420: Montabaur <=> Hachenburg', from: 'Montabaur', to: 'Hachenburg', operator: 'X', 'public_transport:version': '1', fixme: 'y', lit: 'no' };
+  eq('Tags einer Richtung', migrate.driveTags(old, migrate.commonTags(old), { name: migrate.driveName(old, { from: 'H', to: 'M', via: '' }), from: 'H', to: 'M', via: '' }),
+    { type: 'route', route: 'bus', 'public_transport:version': '2', ref: '420', operator: 'X', lit: 'no', name: 'Bus 420: H => M', from: 'H', to: 'M' });
+  eq('Tags des Masters', migrate.masterTags(old), { type: 'route_master', route_master: 'bus', name: 'Bus 420', ref: '420', operator: 'X' });
+  eq('Tags lesen', [migrate.parseTags('a=b\n\nc = d=e'), migrate.parseTags('a')], [{ a: 'b', c: 'd=e' }, null]);
+}
 // The real case: changeset 193796063 on openstreetmap.org, Willi-Suth-Allee in Cologne.
 const real = JSON.parse(fs.readFileSync(path.join(__dirname, 'changeset-193796063.json'), 'utf8'));
 for (const rel of real.relations) {
