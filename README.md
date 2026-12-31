@@ -1,6 +1,6 @@
 # OSM Bus Relations
 
-Chrome extension for the [iD editor](https://github.com/openstreetmap/iD) on openstreetmap.org. It shows bus (and tram, train …) route relations, finds gaps in the order of their ways, for example after splitting roads, and helps to put them right.
+Chrome extension for the [iD editor](https://github.com/openstreetmap/iD) on openstreetmap.org. It checks the route relations of public transport (bus, tram, subway, train, ferry …), finds gaps in the order of their ways, for example after splitting roads, and helps to put them right.
 
 *Deutsche Fassung [weiter unten](#deutsch).*
 
@@ -8,7 +8,7 @@ Chrome extension for the [iD editor](https://github.com/openstreetmap/iD) on ope
 
 ## What it does
 
-- **List of routes** at the selected road, those affected by your edits, and all others in the loaded area, each with its state: gaps, ways driven against a oneway, new errors caused by your edits.
+- **List of routes**, with a tab for each kind of transport, so that buses and trains do not mix: those at the selected road or track, those affected by your edits, and all others in the loaded area. All directions of a line stand together behind its sign in the colour of the line, each with its state. Long lists can be searched.
 - **Loading**: iD only loads the visible area. If members of a route are missing, the extension says so and loads them on request. Ways can only be moved once the route is complete.
 - **Route on the map** with driving direction, numbered stops, gaps (red) and ways that probably stand in the wrong place (orange).
 - **Scrollable list of stops** with the ways between them. Drag one or more ways to their place; while dragging you see whether they fit there. Stops have a tab of their own for their order.
@@ -16,7 +16,7 @@ Chrome extension for the [iD editor](https://github.com/openstreetmap/iD) on ope
 - **Notice right after an edit** that has broken a route, and again before saving.
 - **Old and new scheme**: each route is labelled (`public_transport:version`). Relations of the old scheme, with all directions in one relation, are checked as a network: do the ways hang together, and can each be reached and left again? Missing roads such as the opposite carriageway are suggested.
 - **Converting to version 2 (experimental, off by default)**: switch it on in the popup of the extension. For a relation of the old scheme an assistant opens in a large window of its own, with map, stops, ways, tags and checks. It drafts one relation for each direction, helps to find variants, and checks every draft like any other route. Nothing changes until you apply it; then it is one undoable step, the new relations are checked again, and the old relation lives on as the first direction. It works from the map alone, so check everything thoroughly before you save. [How to use it](https://github.com/WizoneDE/osm-bus-relation/wiki/Converting-to-Version-2)
-- **Checks**: forbidden turns (`type=restriction`), missing or doubtful `from`/`to`, missing `public_transport:version=2`, differences to the `route_master`, stops along the way that the route does not have.
+- **Checks** after a numbered [rule set](https://github.com/WizoneDE/osm-bus-relation/wiki/Rule-Set) for bus, tram, light rail, subway, train, monorail, funicular and ferry: forbidden turns, unusable roads and tracks, impossible reversals of trains, wrong roles, ways that begin or end away from the stops, stops of both directions in one route, `from`/`to`, version, `route_master`, stops that may be missing.
 - **What belongs to a stop**: dashed guide lines from the platform to stop position, shelter, bench, waste basket and sidewalk; certain links (same `stop_area`) look different from assumed ones. Notes on contradictions such as `shelter=no` next to a shelter, on `route_ref`, and offers to complete or create a `stop_area`.
 - **Other direction**: both directions of a line together, with the places where they use different streets for no visible reason.
 
@@ -39,7 +39,7 @@ More in the [wiki](https://github.com/WizoneDE/osm-bus-relation/wiki).
 
 ## Development
 
-Plain JavaScript without a build step. `content.js` holds the panel and the checks, `migrate.js` the assistant. `node dev/test.js` tests the route logic, including a real case from OpenStreetMap (`dev/changeset-193796063.json`, © OpenStreetMap contributors, ODbL). `node dev/build-icons.js` renders the icons.
+Plain JavaScript without a build step. `rules.js` holds all rules that decide whether a route is right, numbered and described in the [rule set](https://github.com/WizoneDE/osm-bus-relation/wiki/Rule-Set); `look.js` holds icons and kinds of transport, `content.js` holds suggestions and the panel, `migrate.js` the assistant. `node dev/test.js` tests the rules and the route logic, including a real case from OpenStreetMap (`dev/changeset-193796063.json`, © OpenStreetMap contributors, ODbL). `node dev/build-icons.js` renders the icons.
 
 Member order follows the [public transport documentation](https://wiki.openstreetmap.org/wiki/Public_transport) in the OSM wiki; the checks are inspired by JOSM's [PT Assistant](https://wiki.openstreetmap.org/wiki/JOSM/Plugins/PT_Assistant) (no code taken from it).
 
@@ -49,13 +49,13 @@ MIT licence.
 
 ## Deutsch
 
-Chrome-Erweiterung für den Editor iD auf openstreetmap.org. Sie zeigt Buslinien (auch Straßenbahn, Zug …), findet Lücken in der Reihenfolge der Wege, etwa nach dem Teilen von Straßen, und hilft beim Reparieren.
+Chrome-Erweiterung für den Editor iD auf openstreetmap.org. Sie prüft die Linien des öffentlichen Verkehrs (Bus, Straßenbahn, U-Bahn, Zug, Fähre …), findet Lücken in der Reihenfolge der Wege, etwa nach dem Teilen von Straßen, und hilft beim Reparieren.
 
 **Es wird nichts automatisch hochgeladen.** Jede Änderung ist ein normaler Schritt in deiner iD-Bearbeitung und lässt sich rückgängig machen. Gespeichert wird wie immer in iD.
 
-1. Im Editor eine Straße wählen und im Fenster **Buslinien** eine Linie öffnen.
+1. Im Editor eine Straße oder ein Gleis wählen und im Fenster **Linien** eine Linie öffnen. Jedes Verkehrsmittel hat dort seinen eigenen Reiter.
 2. Ist die Linie nicht vollständig geladen, auf **Jetzt nachladen** klicken.
-3. Vorschlag mit **Zeigen** auf der Karte prüfen und **Übernehmen**, oder die Wege in der Liste an die richtige Stelle ziehen. Beim Ziehen steht an der Einfügemarke, ob es dort passt.
+3. Vorschlag mit dem Fadenkreuz auf der Karte prüfen und **Übernehmen**, oder die Wege in der Liste an die richtige Stelle ziehen. Beim Ziehen steht an der Einfügemarke, ob es dort passt.
 4. In iD speichern.
 
 Beschädigt eine Bearbeitung eine geladene Linie, meldet das Fenster das nach einer kurzen Pause und bietet den Weg zur Reparatur an.

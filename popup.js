@@ -8,15 +8,15 @@
 
 const POPUP_TEXT = {
   de: {
-    enabled: 'Buslinien prüfen', line: 'Geöffnete Linie auf der Karte zeichnen', halts: 'Haltestellen mit Nummern zeichnen', links: 'Hilfslinien zu Häuschen, Halteposition usw.', watch: 'Beschädigte Linien sofort melden', trial: 'Experimentell', convert: 'Alte Relationen in Version 2 umwandeln',
+    enabled: 'Linien im Editor prüfen', line: 'Geöffnete Linie auf der Karte zeichnen', halts: 'Haltestellen mit Nummern zeichnen', links: 'Hilfslinien zu Häuschen, Halteposition usw.', watch: 'Beschädigte Linien sofort melden', trial: 'Experimentell', convert: 'Alte Relationen in Version 2 umwandeln',
     convertHint: 'Neu und noch wenig erprobt. Der Assistent entwirft Fahrwege und Haltestellen nur anhand der Karte, den Fahrplan kennt er nicht. Prüfe jede Richtung, jede Variante und jede Haltestelle gründlich, bevor du in iD speicherst.', lang: 'Sprache',
-    hint: 'Im Editor eine Straße wählen und im Fenster „Buslinien“ eine Linie öffnen.',
+    hint: 'Für Bus, Bahn und Fähre: im Editor eine Straße oder ein Gleis wählen und im Fenster „Linien“ eine Linie öffnen.',
     footer: 'Verschieben ändert die Relation nur in deiner laufenden iD-Bearbeitung. Hochgeladen wird erst, wenn du in iD speicherst.',
   },
   en: {
-    enabled: 'Check bus routes', line: 'Draw the opened route on the map', halts: 'Draw its stops with numbers', links: 'Guide lines to shelter, stop position etc.', watch: 'Report broken routes at once', trial: 'Experimental', convert: 'Convert old relations to version 2',
+    enabled: 'Check routes in the editor', line: 'Draw the opened route on the map', halts: 'Draw its stops with numbers', links: 'Guide lines to shelter, stop position etc.', watch: 'Report broken routes at once', trial: 'Experimental', convert: 'Convert old relations to version 2',
     convertHint: 'New and little tested. The assistant drafts ways and stops from the map alone; it does not know the timetable. Check every direction, every variant and every stop thoroughly before you save in iD.', lang: 'Language',
-    hint: 'Select a road in the editor and open a route in the “Bus routes” window.',
+    hint: 'For bus, rail and ferry: select a road or track in the editor and open a route in the “Transit routes” window.',
     footer: 'Moving ways only changes the relation in your current iD session. Nothing is uploaded until you save in iD.',
   },
 };

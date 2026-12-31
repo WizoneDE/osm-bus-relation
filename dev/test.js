@@ -1,4 +1,4 @@
-// Tests for the route logic in ../content.js and the settings: node dev/test.js
+// Tests for the rules in ../rules.js, the route logic in ../content.js and the settings: node dev/test.js
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -272,6 +272,12 @@ eq('ähnlich genug', [['Blumenberg S-Bahn', 'Blumenberg Bahnhof'], ['Chorweiler 
   eq('Halteposition, die andere Linien mit dem Steig gegenüber führen', stops([cand('s7', 800, 0, { id: 's7b', used: 1, partners: ['p7b'] }), cand('s7', 801, 0), cand('p7', 800, -8), cand('p7', 800, 8, { id: 'p7b' })]), [['stop s7,platform p7', 2, '1', false, false]]);
   eq('Steig in der Form, die die Linie sonst nutzt', stops([cand('p7', 805, -6, { used: 2 }), cand('p7', 800, -8, { id: 'p7b', type: 'way' })]), [['platform p7b', 2, '1', false, false]]);
   eq('Steig, den andere Linien nutzen', stops([cand('p7', 805, -6), cand('p7', 800, -8, { id: 'p7b', used: 2 })]), [['platform p7b', 2, '1', false, false]]);
+  {
+    const bays = { s1: at(50), p1: at(50, -8), s2: at(1900), p2: at(1900, -8) };
+    const near = (own, name, x) => { const all = api.haltsOf(M('s1 p1 s2 p2'), (m) => ({ name: m.id[1] === '2' ? own : 'Markt', points: [bays[m.id]] }), driveOf(road).lines); return api.missingHalts(all, all.map((h) => ({ points: h.members.map((m) => bays[m.id]) })), driveOf(road), [cand('p7', x, -8, { name })], -1, '120').length; };
+    eq('H07 andere Steige eines Bahnhofs der Linie', [near('Bahnhof (6)', 'Bahnhof (1)', 1700), near('Montabaur, Bahnhof', 'Bahnhof (1)', 1700), near('Bahnhof, Steig B', 'Bahnhof, Steig A', 1700), near('Bahnhof (6)', '', 1800)], [0, 0, 0, 0]);
+    eq('H07 bleibt ein Vorschlag', [near('Bahnhof (6)', 'Rathaus (1)', 1700), near('Bahnhof (6)', 'Bahnhof (1)', 1500), near('Bahnhof', 'Kirche', 1700), near('Bahnhof', '', 1700)], [1, 1, 1, 1]);
+  }
   eq('andere Straßenseite', stops([cand('p7', 805, 8), cand('s7', 800, 0)]), []);
   eq('Gegenrichtung fährt auf der anderen Seite', stops([cand('p7', 805, 8)], 'B:1000,0/2000,0 A:0,0/1000,0', 'p2 p1').length, 1);
   eq('nur Halteposition: unsicher', stops([cand('s7', 800, 0)]), [['stop s7', 2, '1', false, true]]);
@@ -300,14 +306,14 @@ eq('ähnlich genug', [['Blumenberg S-Bahn', 'Blumenberg Bahnhof'], ['Chorweiler 
 
 // Marks: one for each kind of check.
 {
-  const marks = (more) => api.marksFor({ gaps: 0, wrong: 0, road: true, missing: false, stops: 5, misplaced: 0, far: 0, tags: 0, master: 0, turns: null, lacking: 0, near: 0, ...more }).map((m) => `${m.key} ${m.state}${m.count || ''}`).join(', ');
+  const marks = (more) => api.marksFor({ gaps: 0, wrong: 0, road: true, missing: false, stops: 5, misplaced: 0, far: 0, tags: 0, master: 0, turns: null, near: 0, ...more }).map((m) => `${m.key} ${m.state}${m.count || ''}`).join(', ');
   eq('Marken: alles gut', marks({}), 'way good, direction good, stops good, tags good');
   eq('Marken: Haltestelle falsch, Fahrweg gut', marks({ misplaced: 1, road: false }), 'way good, direction open, stops bad1, tags good');
   eq('Marken: mit Lücke bleibt der Rest offen', marks({ gaps: 2, tags: 1 }), 'way bad2, direction good, stops open, tags warn1');
   eq('Marken: ohne Haltestellen', marks({ stops: 0 }), 'way good, direction good, stops open, tags good');
   eq('Marken: unvollständig nur sichere Fehler', [marks({ missing: true, stops: 0 }), marks({ missing: true, wrong: 1 })], ['', 'direction bad1']);
-  eq('Marken: geöffnete Linie', [marks({ turns: { bans: 0, blind: 3 }, near: 0 }), marks({ turns: { bans: 1, blind: 3 }, lacking: 2, near: 4 })],
-    ['way good, direction good, stops good, tags good, turns open', 'way good, direction good, stops good, tags good, turns bad1, lacking warn2, near warn4']);
+  eq('Marken: geöffnete Linie', [marks({ turns: { bans: 0, blind: 3 }, near: 0 }), marks({ turns: { bans: 1, blind: 3 }, near: 4 })],
+    ['way good, direction good, stops good, tags good, turns open', 'way good, direction good, stops good, tags good, turns bad1, near warn4']);
   eq('Marken: falsche Reihenfolge, Abstand und Master getrennt', marks({ misplaced: 1, far: 2, master: 1 }), 'way good, direction good, stops bad1, far bad2, tags good, master warn1');
 }
 
@@ -406,6 +412,151 @@ eq('ähnlich genug', [['Blumenberg S-Bahn', 'Blumenberg Bahnhof'], ['Chorweiler 
   eq('route_ref', [refs('120;121', ['121', '120']), refs('120', ['120', '125']), refs('120;126', ['120']), refs('', ['120']), refs('n 1, 120', ['120', 'N1'])], [null, ['125', ''], ['', '126'], null, null]);
   eq('route_ref: Schreibweisen', [refs('5/15;160(A);Flixbus 030', ['5', '15', '160', '030']), refs('5/15', ['5']), refs('1', ['11'])], [null, ['', '15'], ['11', '1']]);
   eq('route_ref: Linie nur mit Halteposition', refs('120;126', ['120'], ['126', '127']), null);
+}
+
+// --- Rules (rules.js), named by their number in the wiki ---------------------------------------
+{
+  const short = (list) => list.map((f) => [f.rule, f.kind, ...f.args].join(' '));
+  const way = (id, nodes, tags) => ({ id, nodes: nodes.split('-'), tags });
+  const road = (list) => list.map((w, key) => ({ key, member: { id: w.id, type: 'way', role: w.role ?? '' }, way: w }));
+  const dir = (tags, mode = 'bus') => { const d = api.directions(tags, mode); return d.forward && d.backward ? 0 : d.forward ? 1 : -1; };
+
+  eq('G4 Einbahn', [{}, { oneway: 'yes' }, { oneway: '-1' }, { oneway: 'yes', 'oneway:bus': 'no' }, { oneway: 'yes', 'oneway:psv': 'no' }, { 'oneway:bus': 'yes' }, { oneway: 'yes', 'oneway:psv': 'no', 'oneway:bus': 'yes' }].map((t) => dir(t)), [0, 1, -1, 0, 0, 1, 1]);
+  eq('G4 Busspuren', [{ oneway: 'yes', busway: 'lane' }, { oneway: 'yes', 'busway:right': 'lane' }, { oneway: 'yes', busway: 'opposite_lane' }, { oneway: 'yes', 'busway:left': 'opposite_lane' }, { oneway: 'yes', 'oneway:bus': 'yes', busway: 'opposite_lane' }].map((t) => dir(t)), [1, 1, 0, 0, 1]);
+  eq('G4 Kreisverkehr und Autobahn', [{ junction: 'roundabout' }, { junction: 'circular' }, { junction: 'circular', oneway: 'yes' }, { highway: 'motorway' }, { highway: 'motorway', oneway: 'no' }].map((t) => dir(t)), [1, 0, 1, 1, 0]);
+  eq('G4 je Fahrzeug', [dir({ oneway: 'yes', 'oneway:trolleybus': 'no' }, 'trolleybus'), dir({ oneway: 'yes', 'oneway:trolleybus': 'no' }), dir({ oneway: 'yes', 'oneway:tourist_bus': 'no' }, 'coach'), dir({ oneway: 'yes', 'oneway:bus': 'no' }, 'share_taxi'), dir({ oneway: 'yes', 'oneway:taxi': 'no' }, 'share_taxi')], [0, 1, 0, 1, 0]);
+  eq('G1 Verkehrsmittel', ['bus', 'tram', 'train', 'funicular', 'ferry', 'railway', 'tracks', 'hiking'].map((r) => api.isRoute({ type: 'route', route: r })), [true, true, true, true, true, false, false, false]);
+
+  const why = (tags, mode = 'bus') => { const f = api.unfit(tags, mode); return f && `${f.why} ${f.value}`; };
+  eq('W03 befahrbar', [{ highway: 'residential' }, { highway: 'service', access: 'no', bus: 'yes' }, { highway: 'pedestrian', psv: 'yes' }, { highway: 'service', access: 'no', motor_vehicle: 'yes' }, { highway: 'service', access: 'no', 'bus:forward': 'designated' }, { highway: 'secondary', access: 'no @ (2026 Aug 31)' }].map((t) => why(t)), [null, null, null, null, null, null]);
+  eq('W03 nicht befahrbar', [{ highway: 'service', access: 'no' }, { highway: 'residential', bus: 'no' }, { highway: 'residential', motor_vehicle: 'no' }, { highway: 'footway' }, { highway: 'footway', cycleway: 'shared_lane' }, { 'demolished:highway': 'motorway' }, {}].map((t) => why(t)), ['access access=no', 'access bus=no', 'access motor_vehicle=no', 'kind highway=footway', 'kind highway=footway', 'kind demolished:highway=motorway', 'kind ']);
+  eq('W04 Baustelle', [why({ highway: 'construction', bus: 'yes' }), why({ highway: 'primary', construction: 'minor' }), why({ railway: 'construction' }, 'tram')], ['building highway=construction', null, 'building railway=construction']);
+  eq('B01 Gleise', [['light_rail', 'tram'], ['rail', 'tram'], ['tram', 'subway'], ['rail', 'train'], ['tram', 'train'], ['disused', 'train'], ['rail', 'monorail'], ['funicular', 'funicular']].map(([r, m]) => !why({ railway: r }, m)), [true, true, true, true, false, false, false, true]);
+  eq('B01 Fähre', [why({ route: 'ferry' }, 'ferry'), why({ waterway: 'river' }, 'ferry')], [null, 'kind waterway=river']);
+  eq('W03 je Grund ein Befund', api.unfitWays(road([way('a', '1-2', { highway: 'footway' }), way('b', '2-3', { highway: 'residential' }), way('c', '3-4', { highway: 'footway' })]), 'bus').map((f) => [f.rule, f.args, f.at]), [['W03', ['2', 'highway=footway'], [0, 2]]]);
+  eq('B05 Rangiergleis', [short(api.unfitWays(road([way('a', '1-2', { railway: 'rail', service: 'yard' })]), 'train')), api.unfitWays(road([way('a', '1-2', { railway: 'rail', service: 'siding' })]), 'train')], [['B05 yard 1'], []]);
+
+  {
+    const members = [{ id: 's', type: 'node', role: 'stop' }, { id: 'a', type: 'way', role: 'forward' }, { id: 'b', type: 'way', role: 'hail_and_ride' }, { id: 'c', type: 'way', role: '' }];
+    const list = members.slice(1).map((member, key) => ({ key, member, way: null })), [f] = api.wayRoles(list, members);
+    eq('W08 Rolle am Weg', [short([f]), f.fix.members.map((m) => m.role)], [['W08 wayRole 1 forward'], ['stop', '', 'hail_and_ride', '']]);
+    eq('W08 alles leer', api.wayRoles(list.slice(1), members), []);
+  }
+  {
+    const tags = { p: { public_transport: 'platform' }, b: { highway: 'bus_stop' }, s: { public_transport: 'stop_position' }, t: { railway: 'tram_stop' }, x: null };
+    const roles = (text, onRoad = '') => { const members = text.split(' ').map((v) => { const [id, role] = v.split(':'); return { id, type: 'node', role }; }), [f] = api.wrongRoles(members, (id) => tags[id], (m) => onRoad.includes(m.id)); return f ? f.fix.members.map((m) => m.role).join() : null; };
+    eq('H02 falsche Rolle', [roles('p:stop s:platform'), roles('b:stop_exit_only'), roles('s:stop p:platform b:platform')], ['platform,stop', 'platform_exit_only', null]);
+    eq('H02 im Zweifel nichts', [roles('b:stop', 'b'), roles('t:platform'), roles('x:stop')], [null, null, null]);
+  }
+
+  // A straight road to the east; 0.0001° are about 11 m, platforms on the right (south) in right-hand traffic.
+  const metre = (m, n = 0) => [m / 111195, n / 111195];
+  const place = {};
+  const straight = (n) => Array.from({ length: n }, (_v, i) => [metre(i * 200), metre(i * 200 + 200)]);
+  const stops = (text) => text.split(' ').map((v) => { const [id, metres, north] = v.split('/'); place[id] = [metre(+metres, +(north ?? 0))]; return { id, type: 'node', role: /^p/.test(id) ? 'platform' : 'stop' }; });
+  const describe = (m) => ({ name: m.id.replace(/^[ps]/, '').replace(/\d$/, ''), points: place[m.id] });
+  const stopping = (text, drawn, more) => api.haltsOf(stops(text), describe, drawn, more);
+  const state = (text, drawn, more) => { const h = stopping(text, drawn, more); return [api.orderOf(h), h.filter((y) => y.misplaced).map((y) => y.name).join()]; };
+  eq('H04 richtig', state('sA/50 pA/50/-5 sB/250 pB/250/-5 sC/450 pC/450/-5', straight(3), { side: -1 }), ['ok', '']);
+  eq('H04 falsch einsortiert', state('pA/50/-5 pC/450/-5 pB/250/-5 pD/590/-5', straight(3), { side: -1 }), ['order', 'B']);
+  eq('H04 Steig steht getrennt', state('sA/50 sB/250 sC/450 pA/50/-5', straight(3), { side: -1 }), ['apart', 'A']);
+  eq('H04 Fahrweg andersherum', state('pA/450/5 pB/250/5 pC/50/5', straight(3), { side: -1 })[0], 'backwards');
+  eq('H04 andersherum, Straßenseite nur aus der Linie selbst', api.orderOf(stopping('pA/450/-5 pB/250/-5 pC/50/-5', straight(3), { side: -1 }), false), 'backwards');
+  eq('H04 andersherum ohne Straßenseite', state('sA/550 sB/400 sC/250 sD/50', straight(3))[0], 'backwards');
+  {
+    const h = stopping('sA/50 sB/250 sC/450 pB/250/-5', straight(3), { side: -1 });
+    eq('H04 Steig kommt zu seiner Haltestelle', api.sortedHalts(h).map((y) => y.members[0].id).join(), 'sA,sB,pB,sC');
+  }
+  {
+    // There and back on one road, the far end in between: the side tells which time the stop is served.
+    const there = [metre(0), metre(200)], line = [there, [metre(200), metre(400)], [metre(400), metre(200)], [...there].reverse()], ways = ['a', 'b', 'b', 'a'];
+    eq('H04 Straße hin und zurück', [stopping('pA/100/-5 pB/390/-5 pC/100/5', line, { side: -1, ways }).map((h) => [h.at, h.misplaced]), state('pC/100/5 pB/390/-5 pA/100/-5', line, { side: -1, ways })[0] !== 'ok'], [[[0, false], [1, false], [3, false]], true]);
+  }
+  eq('H05 abseits ab 60 m', stopping('pA/50/-59 pB/250/-61', straight(3)).map((h) => h.far), [false, true]);
+
+  const chain = (n) => road(Array.from({ length: n }, (_v, i) => way(`w${i}`, `${i}-${i + 1}`, { highway: 'residential' })));
+  const ends = (text, drawn, list = chain(drawn.length)) => short(api.looseEnds(list, drawn, stopping(text, drawn), (id) => place[id]));
+  eq('W06 beginnt und endet richtig', ends('pA/10/-5 pB/250/-5 pC/590/-5', straight(3)), []);
+  eq('W06 überzählige Wege', ends('pA/210/-5 pB/350/-5', straight(3)), ['W06 before 1 200 A', 'W06 behind 1 200 B']);
+  eq('W06 zu kurz', ends('sA/0 sB/250 sC/630', straight(3)), ['W06 shortEnd 30 C']);
+  eq('W06 Vorschlag kürzt nur die Enden', api.looseEnds(chain(3), straight(3), stopping('pA/10/-5 pB/250/-5', straight(3)), (id) => place[id])[0].fix.order.map((y) => y.member.id), ['w0', 'w1']);
+
+  {
+    // Road 0-1-2 with a loop at the end; the last platform stands north, on the left side.
+    const loc = { 0: metre(0), 1: metre(200), 2: metre(260), 3: metre(290, 20), 4: metre(290, -20), 9: metre(900) };
+    const all = [way('a', '0-1', { highway: 'residential' }), way('b', '1-2', { highway: 'residential' }), way('l1', '2-3', { highway: 'service' }), way('l2', '3-4-2', { highway: 'service' })];
+    const lineOf = (w) => w.nodes.map((n) => loc[n]), length = (w) => api.lineLength(lineOf(w));
+    const back = (list, text, side = -1) => {
+      const items2 = road(list), a = api.analyse(items2, 'bus'), drawn = list.map(lineOf), h = stopping(text, drawn, { side });
+      return api.turnBack(items2, a.passes, h[h.length - 1], side, 'bus', (id) => place[id], { waysAt: (n) => all.filter((w) => w.nodes[0] === n || w.nodes[w.nodes.length - 1] === n), lengthOf: length, lineOf }).map((w) => w.id).join();
+    };
+    eq('W07 wenden und zurück', back(all.slice(0, 1), 'pA/10/-5 pB/150/5'), 'b,l2,l1,b,a');
+    eq('W07 Steig auf der richtigen Seite', back(all.slice(0, 1), 'pA/10/-5 pB/150/-5'), '');
+    eq('W07 Einbahn: nichts melden', back([{ ...all[0], tags: { highway: 'residential', oneway: 'yes' } }], 'pA/10/-5 pB/150/5'), '');
+    eq('W07 Busbahnhof: beide Seiten möglich', back([{ ...all[0], tags: { highway: 'service' } }], 'pA/10/-5 pB/150/5'), '');
+    eq('W07 Straßenseite unbekannt', back(all.slice(0, 1), 'pA/10/-5 pB/150/5', 0), '');
+  }
+
+  {
+    const both = (names, tags = {}, list = chain(3)) => short(api.bothDirections({ route: 'bus', ...tags }, list, straight(3), names.flatMap((name, i) => [{ id: `${name}1`, name, points: [metre(100 + i * 150, -5)] }, { id: `${name}2`, name, points: [metre(110 + i * 150, 5)] }])));
+    eq('H06 beide Richtungen', [both(['A', 'B', 'C']), both(['A', 'B']), both(['A', 'B', 'C'], { roundtrip: 'yes' }), both(['A', 'B', 'C'], { from: 'X', to: 'X' }), both(['A', 'B', 'C'], { route: 'tram' })], [['H06 both 3'], [], [], [], []]);
+    eq('H06 Wege hin und zurück', both(['A', 'B', 'C'], {}, [...chain(3), ...chain(3)]), []);
+  }
+
+  {
+    const rail = (tags) => road(tags.map((t, i) => way(`w${i}`, `${i}-${i + 1}`, { railway: 'tram', ...t })));
+    const tracks = (list, drawn, mode = 'tram', where = []) => short(api.trackFindings(list, api.analyse(list, false).passes, drawn, mode, where));
+    eq('B02 gegen die Gleisrichtung', [tracks(rail([{ oneway: 'yes' }, { oneway: '-1' }, {}]), straight(3)), tracks(rail([{ oneway: '-1', 'oneway:tram': 'no' }, {}]), straight(2)), tracks(rail([{ oneway: '-1' }, {}]), straight(2), 'train')], [['B02 trackWay 1'], [], []]);
+    eq('B04 Spurweite', [tracks(rail([{ gauge: '1000' }, { gauge: '1000;1435' }, { gauge: '1435' }]), straight(3)), tracks(rail([{ gauge: '1000' }, { gauge: '1435' }, {}]), straight(3))], [[], ['B04 gauge 1000 1435']]);
+    const sharp = [[metre(0), metre(200)], [metre(200), metre(20, 10)]];
+    eq('B03 Spitzkehre nur am Halt', [tracks(rail([{}, {}]), sharp), tracks(rail([{}, {}]), sharp, 'tram', [metre(250)]), tracks(rail([{}, {}]), straight(2))], [['B03 reversal'], [], []]);
+    eq('B03 nicht auf Straßen', tracks(rail([{}, {}]), sharp, 'bus'), []);
+  }
+
+  const more = (tags, names, far = 500) => short(api.moreTags(tags, names && names.map((n, i) => ({ names: [n], points: [metre(i * far)] }))));
+  eq('T03 Name', [more({ name: 'Bus 5: Markt => Bahnhof', from: 'Markt', to: 'Hafen' }), more({ name: 'Bus 5: Markt => Hafen', from: 'Markt', to: 'Hafen' }), more({ name: 'Bus 5: Markt <=> Dorf', from: 'Markt', to: 'Hafen' }), more({ name: 'Ringbus', from: 'A', to: 'B' })], [['T03 name to Hafen Bahnhof'], [], [], []]);
+  eq('T04 via', [more({ via: 'Kirche;Mühle' }, ['Markt', 'Kirche', 'Hafen']), more({ via: 'Mühle' }, ['Markt', '', 'Hafen']).length, more({ via: 'Mühle' }, null)], [['T04 via Mühle'], 1, []]);
+  eq('T06 Ringlinie', [more({}, ['Markt', 'Kirche', 'Markt'], 50), more({ roundtrip: 'yes' }, ['Markt', 'Kirche', 'Hafen']), more({ roundtrip: 'yes' }, ['Markt', 'Kirche', 'Markt'], 50), more({}, ['Markt', 'Kirche', 'Hafen'])], [['T06 round Markt'], ['T06 noRound Markt Hafen'], [], []]);
+  eq('T07 Schreibweise', [more({ duration: '00:31', interval: '10', colour: '#FF0000' }), more({ duration: '31 min', interval: '00:75' }), more({ colour: 'light_red' }), more({ color: 'red' })], [[], ['T07 time duration 31 min', 'T07 time interval 00:75'], ['T07 colour light_red'], ['T07 color red']]);
+  eq('T02 anderer Name der Haltestelle', [{ first: 'Köln Hbf', last: 'Hafen' }, { first: 'Köln Hbf', last: 'Hafen', names: [['Köln Hbf', 'Dom'], ['Hafen']] }].map((e) => api.tagFindings({ from: 'Dom', to: 'Hafen', 'public_transport:version': '2' }, [], e, true).length), [1, 0]);
+
+  const master = (id, tags, members = 'r') => ({ id, tags: { type: 'route_master', route_master: 'bus', ...tags }, members: members.split(' ').map((m) => ({ id: m, type: /^r/.test(m) ? 'relation' : 'way', role: '' })) });
+  const differs = (own, top) => { const r = { id: 'r', tags: { type: 'route', route: 'bus', ...own } }; return api.masterFindings(r, [master('m', top)], [r]).findings.filter((f) => f.kind === 'tag').map((f) => f.key).join(); };
+  eq('M01 ref', [differs({ ref: '5' }, { ref: '5/15' }), differs({ ref: '43b' }, { ref: '43' }), differs({ ref: '43' }, { ref: '4' }), differs({ ref: '4a' }, { ref: '43' }), differs({ ref: 'N 1' }, { ref: 'N1' })], ['', '', 'ref', 'ref', '']);
+  eq('M01 ref des Betreibers', [differs({ ref: '5', 'ref:VRM': '420' }, { ref: '7', 'ref:VRM': '420' }), differs({ ref: '5', 'ref:VRM': '421' }, { ref: '5', 'ref:VRM': '420' })], ['', 'ref:VRM']);
+  eq('M01 gemeinsamer Wert genügt', [differs({ network: 'VRS;VRR' }, { network: 'VRR' }), differs({ operator: 'A' }, { operator: 'B' })], ['', 'operator']);
+  const masters = (tags, ...list) => short(api.moreMasters(tags, list, (id) => ({ r: { type: 'route' }, rx: { type: 'site' } })[id] ?? null));
+  eq('M01 M02 M04', [masters({ route: 'bus' }, master('m')), masters({ route: 'trolleybus' }, master('m')), masters({ route: 'tram' }, master('m')), masters({ route: 'bus' }, master('m'), master('n')), masters({ route: 'bus' }, master('m', {}, 'r rx w1 runknown'))], [[], [], ['M01 mode tram bus'], ['M02 masters 2'], ['M04 strange 2']]);
+
+  {
+    const tags = { s: { public_transport: 'stop_position' }, p: { public_transport: 'platform' } }, member = (id) => ({ id, type: 'node', role: '' });
+    const objects = (id, roads) => short(api.stopObjects([member(id)], (y) => tags[y], () => roads));
+    eq('S01 Halteposition ohne Straße', [objects('s', []), objects('s', [{ highway: 'footway' }]), objects('s', [{ highway: 'residential' }]), objects('s', [{ railway: 'light_rail' }]), objects('s', [{ route: 'ferry' }]), objects('s', null)], [['S01 loose 1'], ['S01 loose 1'], [], [], [], []]);
+    eq('S02 Steig auf der Fahrbahn', [objects('p', [{ highway: 'primary' }]), objects('p', [{ highway: 'footway' }]), objects('p', [{ highway: 'platform' }]), objects('p', [])], [['S02 inside 1'], [], [], []]);
+  }
+  eq('G7 Steig im Namen', ['Bahnhof (6)', 'ZOB, Steig B', 'ZOB Bussteig 12', 'Platz der Einheit', 'Straße des 17', 'Markt (Rathaus)'].map((n) => [api.placeName(n), api.bayIn(n)].join('|')), ['Bahnhof|6', 'ZOB|b', 'ZOB|12', 'Platz der Einheit|', 'Straße des 17|', 'Markt (Rathaus)|']);
+  eq('T02 Steig stört nicht', [api.similarName('Montabaur Bahnhof', 'Bahnhof (6)'), api.similarName('Montabaur Bahnhof', 'Rathaus (6)')], [true, false]);
+  eq('S03 Netz vor der Nummer', [api.refFinding({ platforms: [{ tags: { route_ref: 'UL806' } }] }, ['806'], [], ['UL']), api.refFinding({ platforms: [{ tags: { route_ref: 'UL806' } }] }, ['806'])?.untagged], [null, ['806']]);
+  {
+    const list = road([way('a', '1-2', { route: 'ferry' })]), a = api.analyse(list, false), line = [metre(0), metre(500)];
+    const first = (text) => api.orient(list, a, false, stops(text), (id) => place[id], line).passes[0].enter;
+    eq('G5 einzelner Weg: Richtung nach den Haltestellen', [first('sA/0 sB/500'), first('sB/500 sA/0')], ['1', '2']);
+  }
+  const base = { type: 'restriction', restriction: 'no_left_turn' }, turn = [{ id: 'w1', type: 'way', role: 'from' }, { id: 'n1', type: 'node', role: 'via' }, { id: 'w2', type: 'way', role: 'to' }];
+  const holds = (tags, mode = 'bus') => { const r = api.restrictionFor({ id: 'r', tags, members: turn }, mode); return r ? (r.sometimes ? 'zeitweise' : 'ja') : 'nein'; };
+  eq('W05 für wen ein Verbot gilt', [holds(base), holds({ ...base, except: 'psv' }), holds({ ...base, except: 'bus' }), holds({ ...base, except: 'bus', 'restriction:bus': 'no_left_turn' }), holds({ ...base, type: 'restriction:hgv' }), holds({ type: 'restriction', 'restriction:conditional': 'no_left_turn @ (07:00-09:00)' })], ['ja', 'nein', 'nein', 'ja', 'nein', 'zeitweise']);
+  eq('W05 Sammeltaxi ist kein Bus', [holds({ ...base, except: 'bus' }, 'share_taxi'), holds({ ...base, except: 'taxi' }, 'share_taxi')], ['ja', 'nein']);
+
+  const look = require('../look.js');
+  eq('Reiter: jede geprüfte Art hat genau einen', [...api.ROAD_ROUTES, ...api.RAIL_ROUTES, 'ferry'].map((m) => look.CLASSES.filter((c) => c.modes.includes(m)).length), Array(12).fill(1));
+  eq('Reiter und Knöpfe haben ein Symbol und einen Namen', [look.CLASSES.filter((c) => !look.ICONS[c.key] || source('content.js').split(`${c.key}: '`).length < 5).length, [...source('content.js').matchAll(/(?:iconButton|icon|saying)\('(\w+)'/g)].map((m) => m[1]).filter((n) => !look.ICONS[n])], [0, []]);
+  eq('Kurzname', [{ name: 'Bus 120: A => B', ref: '120' }, { name: 'Linie 12: A <=> B', ref: '12' }, { name: 'Ringbus: Nord', ref: '7' }, { name: 'RB 24: Köln -> Trier', ref: 'RB24' }, { ref: '5', from: 'A', to: 'B', via: 'C' }, { name: 'Schwebebahn' }].map(look.shortName), ['A → B', 'A ↔ B', 'Ringbus: Nord', 'Köln → Trier', 'A → C → B', 'Schwebebahn']);
+  eq('Schrift auf der Linienfarbe', ['#ffff00', '#000080', '#ffffff', '#c00000', '#8fc640'].map(look.inkOn), ['#000000', '#ffffff', '#000000', '#ffffff', '#000000']);
+  eq('Oberfläche spricht nicht nur vom Bus', ['content.js', 'migrate.js', 'popup.js'].flatMap((f) => source(f).replace(/^\s*(\/\/|\*|\/\*).*$/gm, '').match(/Buslinie|der Bus |the bus |bus routes?\b/gi) ?? []), []);
+
+  const kinds = [...source('rules.js').matchAll(/finding\('(\w+)', (?:rail \? '(\w+)' : )?'(\w+)'/g)].flatMap((m) => [m[2], m[3]]).filter(Boolean);
+  eq('Jeder Befund hat Worte in beiden Sprachen', [Object.keys(api.WORDS.de).join() === Object.keys(api.WORDS.en).join(), kinds.filter((k) => !api.WORDS.en[k])], [true, []]);
+  eq('Worte ohne Lücken', Object.values(api.WORDS).flatMap((l) => Object.values(l)).filter((f) => /undefined/.test(f(...Array(f.length).fill('1')).join(' ')) || f('1', '2', '3').length !== 2).length, 0);
 }
 
 console.log(fail ? `${fail} von ${count} fehlgeschlagen` : `alle ${count} Prüfungen bestanden`);

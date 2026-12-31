@@ -15,7 +15,8 @@
  * @typedef {import('./content.js').Pass} Pass
  * @typedef {import('./content.js').Analysis} Analysis
  * @typedef {import('./content.js').WaysAt} WaysAt
- * @typedef {{ waysAt: WaysAt, wayOf: (id: string) => Way | null, lengthOf: (w: Way) => number, own: Set<string>, road: boolean, others: boolean, forbidden?: (from: string, node: string, to: string) => boolean }} Roads
+ * @typedef {import('./content.js').Road} Road
+ * @typedef {{ waysAt: WaysAt, wayOf: (id: string) => Way | null, lengthOf: (w: Way) => number, own: Set<string>, road: Road, others: boolean, forbidden?: (from: string, node: string, to: string) => boolean }} Roads
  *   own: ways of the old relation; others: roads outside of it may be used, too
  * @typedef {{ ways: Way[], cost: number }} Plan
  */
@@ -58,7 +59,7 @@
   /** Metres that turning round, or joining a way in its middle, must save. */
   const TURN_ROUND = 300, MIDWAY = 400;
 
-  /** @param {{ passesOf: (item: Item, road: boolean) => Pass[], distance: (a: Point, b: Point) => number, sameStop: (a: string, b: string) => boolean }} core */
+  /** @param {{ passesOf: (item: Item, road: Road) => Pass[], distance: (a: Point, b: Point) => number, sameStop: (a: string, b: string) => boolean }} core */
   function logic({ passesOf, distance, sameStop }) {
     /**
      * Shortest legal drive that uses the ways of `via` in this order; the first and last are its ends.
@@ -204,7 +205,7 @@
   /** Remarks about the old relation; they say nothing about the new ones. */
   const REMARKS = /^(note|fixme|FIXME|description|todo)(:|$)/;
   const MASTER_TAGS = /^(ref|operator|network|colour|color|text_colour|website|phone|email|contact|wikidata|wikipedia|short_name|school|on_demand|brand)(:|$)/;
-  /** @type {Record<string, string>} */ const WORDS = { bus: 'Bus', tram: 'Tram', trolleybus: 'Bus', coach: 'Bus', subway: 'U-Bahn', light_rail: 'Stadtbahn', train: 'Zug' };
+  /** @type {Record<string, string>} */ const WORDS = { bus: 'Bus', tram: 'Tram', trolleybus: 'Bus', coach: 'Bus', minibus: 'Bus', share_taxi: 'Sammeltaxi', subway: 'U-Bahn', light_rail: 'Stadtbahn', train: 'Zug', monorail: 'Schwebebahn', funicular: 'Standseilbahn', ferry: 'Fähre' };
 
   /** Tags every direction gets. @param {Tags} tags @returns {Tags} */
   const commonTags = (tags) => Object.fromEntries(Object.entries(tags).filter(([k]) => !DIRECTION_TAGS.includes(k) && !REMARKS.test(k)));
@@ -242,13 +243,13 @@
     de: {
       title: 'Umwandeln in Version 2', close: 'Schließen', small: 'Einklappen, um die Karte dahinter zu sehen', big: 'Ausklappen', drives: 'Richtungen und Varianten', there: 'Hinweg', back: 'Rückweg', variant: 'Variante',
       trial: 'experimentell', trialWhy: 'Experimentell: Der Entwurf stammt nur aus der Karte, nicht aus dem Fahrplan. Prüfe jede Richtung, jede Variante und jede Haltestelle, bevor du speicherst.',
-      trialDone: 'Vor dem Speichern gründlich prüfen', trialList: ['Fährt der Bus wirklich diesen Weg, in jeder Richtung?', 'Hält er an jeder eingetragenen Haltestelle, und fehlt keine?', 'Gibt es alle Varianten, und keine, die niemand fährt?', 'Stimmen Name, Start und Ziel jeder Relation und der Master?'],
-      crumbs: 'Kleine Reste', smallWhy: (/** @type {number} */ n, /** @type {string} */ far) => `${plural(n, 'Stück', 'Stücke')}, zusammen ${far}. Meist Teile von Kreiseln oder Haltebuchten.`, smallShow: 'Einzeln ansehen', smallHide: 'Zuklappen', smallOk: 'Angesehen, darf wegfallen',
-      allAsk: (/** @type {number} */ n) => `${plural(n, 'Haltestelle stammt', 'Haltestellen stammen')} nur aus der Karte. Dort hält vielleicht eine andere Linie. Erst nach Prüfung mit dem Fahrplan speichern.`, allYes: 'Trotzdem alle anhaken', allOld: 'Nur die der alten Relation', cancel: 'Abbrechen', unsure: 'ungeprüft', unsureTip: 'Klicken, wenn der Bus hier wirklich hält', fUnsure: (/** @type {number} */ n) => `${plural(n, 'Haltestelle', 'Haltestellen')} aus der Karte ohne Prüfung angehakt.`,
+      trialDone: 'Vor dem Speichern gründlich prüfen', trialList: ['Fährt die Linie wirklich diesen Weg, in jeder Richtung?', 'Hält sie an jeder eingetragenen Haltestelle, und fehlt keine?', 'Gibt es alle Varianten, und keine, die niemand fährt?', 'Stimmen Name, Start und Ziel jeder Relation und der Master?'],
+      crumbs: 'Kleine Reste', smallWhy: (/** @type {number} */ n, /** @type {string} */ far) => `${plural(n, 'Stück', 'Stücke')}, zusammen ${far}. Meist kurze Stücke an Kreiseln, Haltebuchten oder Weichen.`, smallShow: 'Einzeln ansehen', smallHide: 'Zuklappen', smallOk: 'Angesehen, darf wegfallen',
+      allAsk: (/** @type {number} */ n) => `${plural(n, 'Haltestelle stammt', 'Haltestellen stammen')} nur aus der Karte. Dort hält vielleicht eine andere Linie. Erst nach Prüfung mit dem Fahrplan speichern.`, allYes: 'Trotzdem alle anhaken', allOld: 'Nur die der alten Relation', cancel: 'Abbrechen', unsure: 'ungeprüft', unsureTip: 'Klicken, wenn die Linie hier wirklich hält', fUnsure: (/** @type {number} */ n) => `${plural(n, 'Haltestelle', 'Haltestellen')} aus der Karte ohne Prüfung angehakt.`,
       intro: 'Entwurf: Bis zum Übernehmen ändert sich an den Daten nichts.', swap: 'Start und Ziel tauschen', swapTip: 'Tauscht from und to in Hin- und Rückweg', guess: 'Start und Ziel sind aus der Form des Netzes geschätzt. Bitte auf der Karte prüfen und wenn nötig neu setzen.', sides: 'Welches Ende Start und welches Ziel ist, war nicht zu erkennen. Bitte prüfen und wenn nötig tauschen.',
       sameName: 'Mehrere Richtungen heißen gleich. Unter „Tags“ unterscheidet sie „Über (via)“ oder ein eigener Name.', add: 'Variante hinzufügen', addTip: 'Kopiert die gewählte Richtung, danach Start, Ziel oder Zwischenpunkte ändern', drop: 'Entfernen', noPlan: 'Kein Fahrweg gefunden', stuck: (/** @type {string} */ name) => `${name}: kein Fahrweg. Start und Ziel ändern oder die Richtung entfernen.`, stops: 'Haltestellen', ways: 'Fahrweg', tags: 'Tags', checks: 'Prüfung',
       nWays: (/** @type {number} */ n) => plural(n, 'Weg', 'Wege'), nStops: (/** @type {number} */ n) => plural(n, 'Haltestelle', 'Haltestellen'), fine: '✓ ohne Fehler', nBad: (/** @type {number} */ n) => `✗ ${plural(n, 'Fehler', 'Fehler')}`, nWarn: (/** @type {number} */ n) => `! ${plural(n, 'Hinweis', 'Hinweise')}`,
-      left: 'Noch in keiner Richtung', leftNone: '✓ Alle Wege der alten Relation sind verwendet.', leftWhy: 'Diese Wege der alten Relation gehen verloren, wenn sie in keiner Richtung vorkommen. Fahren nur manche Busse dort, lege eine neue Variante an. Fahren alle dort, ändere die gewählte Richtung.', asVariant: 'Neue Variante über diese Wege', asVariantTip: 'Legt eine zusätzliche Richtung an, die hier entlangfährt. Die vorhandenen bleiben, wie sie sind.', asVia: (/** @type {string} */ name) => `${name} über diese Wege führen`, asViaTip: 'Ändert die gewählte Richtung: Sie fährt dann hier entlang statt wie bisher.', show: 'Zeigen', more: (/** @type {number} */ n) => `und ${n} weitere`,
+      left: 'Noch in keiner Richtung', leftNone: '✓ Alle Wege der alten Relation sind verwendet.', leftWhy: 'Diese Wege der alten Relation gehen verloren, wenn sie in keiner Richtung vorkommen. Führen nur manche Fahrten dort entlang, lege eine neue Variante an. Führen alle dort entlang, ändere die gewählte Richtung.', asVariant: 'Neue Variante über diese Wege', asVariantTip: 'Legt eine zusätzliche Richtung an, die hier entlangfährt. Die vorhandenen bleiben, wie sie sind.', asVia: (/** @type {string} */ name) => `${name} über diese Wege führen`, asViaTip: 'Ändert die gewählte Richtung: Sie fährt dann hier entlang statt wie bisher.', show: 'Zeigen', more: (/** @type {number} */ n) => `und ${n} weitere`,
       others: 'Auch Straßen nutzen, die nicht in der alten Relation stehen (nur wo sie eine Lücke hat)', load: (/** @type {number} */ n) => `Umgebung nachladen (${plural(n, 'Kachel', 'Kacheln')})`, loadWhy: 'Erst dann sind alle Haltestellen, Abbiegeverbote und Straßen am Weg bekannt.', loading: (/** @type {number} */ n) => `Umgebung wird geladen, noch ${n} …`,
       master: 'Master-Relation', masterOld: (/** @type {string} */ name) => `Die neuen Richtungen kommen in den vorhandenen Master „${name}“.`, masterNew: 'Wird neu angelegt. Ein Tag je Zeile:', common: 'Tags für alle Richtungen, einer je Zeile', badTags: 'Eine Zeile hat nicht die Form Schlüssel=Wert.',
       start: 'Start', goal: 'Ziel', viaPoint: 'Zwischenpunkt', points: 'Start, Zwischenpunkte, Ziel', setStart: 'Als Start', setGoal: 'Als Ziel', addVia: 'Als Zwischenpunkt', append: 'In den Fahrweg einfügen', inId: 'In iD zeigen', noVia: 'Über diesen Weg geht es nicht.', removeWay: 'Aus dem Fahrweg nehmen', clear: 'Abwählen',
@@ -265,13 +266,13 @@
     en: {
       title: 'Convert to version 2', close: 'Close', small: 'Collapse to see the map behind it', big: 'Expand', drives: 'Directions and variants', there: 'Way there', back: 'Way back', variant: 'Variant',
       trial: 'experimental', trialWhy: 'Experimental: the draft comes from the map alone, not from the timetable. Check every direction, every variant and every stop before you save.',
-      trialDone: 'Check thoroughly before you save', trialList: ['Does the bus really go this way, in each direction?', 'Does it call at every stop listed, and is none missing?', 'Are all variants there, and none that nobody drives?', 'Are name, start and destination of each relation right, and the master?'],
-      crumbs: 'Small leftovers', smallWhy: (/** @type {number} */ n, /** @type {string} */ far) => `${plural(n, 'piece', 'pieces')}, ${far} in all. Mostly parts of roundabouts or bus bays.`, smallShow: 'Look at each', smallHide: 'Collapse', smallOk: 'Looked at, may be left out',
-      allAsk: (/** @type {number} */ n) => `${plural(n, 'stop comes', 'stops come')} from the map only. Perhaps another route calls there. Check with the timetable before you save.`, allYes: 'Tick all anyway', allOld: 'Only those of the old relation', cancel: 'Cancel', unsure: 'unchecked', unsureTip: 'Click if the bus really calls here', fUnsure: (/** @type {number} */ n) => `${plural(n, 'stop', 'stops')} from the map ticked without a check.`,
+      trialDone: 'Check thoroughly before you save', trialList: ['Does the line really go this way, in each direction?', 'Does it call at every stop listed, and is none missing?', 'Are all variants there, and none that nobody drives?', 'Are name, start and destination of each relation right, and the master?'],
+      crumbs: 'Small leftovers', smallWhy: (/** @type {number} */ n, /** @type {string} */ far) => `${plural(n, 'piece', 'pieces')}, ${far} in all. Mostly short pieces at roundabouts, bus bays or switches.`, smallShow: 'Look at each', smallHide: 'Collapse', smallOk: 'Looked at, may be left out',
+      allAsk: (/** @type {number} */ n) => `${plural(n, 'stop comes', 'stops come')} from the map only. Perhaps another route calls there. Check with the timetable before you save.`, allYes: 'Tick all anyway', allOld: 'Only those of the old relation', cancel: 'Cancel', unsure: 'unchecked', unsureTip: 'Click if the line really calls here', fUnsure: (/** @type {number} */ n) => `${plural(n, 'stop', 'stops')} from the map ticked without a check.`,
       intro: 'Draft: the data stays as it is until you apply it.', swap: 'Swap start and destination', swapTip: 'Swaps from and to in both directions', guess: 'Start and destination are guessed from the shape of the network. Check them on the map and set them again if needed.', sides: 'It was not clear which end is the start. Please check, and swap if needed.',
       sameName: 'Several directions have the same name. Tell them apart under “Tags” with “Via” or a name of their own.', add: 'Add variant', addTip: 'Copies the chosen direction; then change its start, destination or points in between', drop: 'Remove', noPlan: 'No drive found', stuck: (/** @type {string} */ name) => `${name}: no drive. Change its ends or remove the direction.`, stops: 'Stops', ways: 'Ways', tags: 'Tags', checks: 'Checks',
       nWays: (/** @type {number} */ n) => plural(n, 'way', 'ways'), nStops: (/** @type {number} */ n) => plural(n, 'stop', 'stops'), fine: '✓ no errors', nBad: (/** @type {number} */ n) => `✗ ${plural(n, 'error', 'errors')}`, nWarn: (/** @type {number} */ n) => `! ${plural(n, 'hint', 'hints')}`,
-      left: 'Not in any direction yet', leftNone: '✓ All ways of the old relation are used.', leftWhy: 'These ways of the old relation get lost unless a direction has them. If only some buses go there, create a new variant. If all do, change the chosen direction.', asVariant: 'New variant along these ways', asVariantTip: 'Adds another direction that goes along here. The existing ones stay as they are.', asVia: (/** @type {string} */ name) => `Lead “${name}” along these ways`, asViaTip: 'Changes the chosen direction: it then goes along here instead.', show: 'Show', more: (/** @type {number} */ n) => `and ${n} more`,
+      left: 'Not in any direction yet', leftNone: '✓ All ways of the old relation are used.', leftWhy: 'These ways of the old relation get lost unless a direction has them. If only some journeys go there, create a new variant. If all do, change the chosen direction.', asVariant: 'New variant along these ways', asVariantTip: 'Adds another direction that goes along here. The existing ones stay as they are.', asVia: (/** @type {string} */ name) => `Lead “${name}” along these ways`, asViaTip: 'Changes the chosen direction: it then goes along here instead.', show: 'Show', more: (/** @type {number} */ n) => `and ${n} more`,
       others: 'Also use roads that are not in the old relation (only where it has a hole)', load: (/** @type {number} */ n) => `Load surroundings (${plural(n, 'tile', 'tiles')})`, loadWhy: 'Only then all stops, turn restrictions and roads along the route are known.', loading: (/** @type {number} */ n) => `Loading surroundings, ${n} left …`,
       master: 'Route master', masterOld: (/** @type {string} */ name) => `The new directions go into the existing master “${name}”.`, masterNew: 'Will be created. One tag per line:', common: 'Tags for all directions, one per line', badTags: 'A line is not of the form key=value.',
       start: 'Start', goal: 'Destination', viaPoint: 'Point in between', points: 'Start, points in between, destination', setStart: 'Set as start', setGoal: 'Set as destination', addVia: 'Go through here', append: 'Insert into the ways', inId: 'Show in iD', noVia: 'There is no drive along this way.', removeWay: 'Take out of the ways', clear: 'Deselect',
@@ -289,29 +290,31 @@
 
   const CSS = `
     .obm { position:fixed; z-index:10001; left:3vw; top:4vh; width:94vw; height:90vh; min-width:340px; min-height:300px; max-width:100vw; max-height:100vh; resize:both; overflow:hidden; display:flex; flex-direction:column; box-sizing:border-box;
-      color-scheme:dark; background:#1c1f24; color:#e8eaed; border:1px solid #4a4f57; border-radius:10px; box-shadow:0 10px 40px #000a; font:13px/1.4 system-ui,sans-serif; text-align:left; }
+      color-scheme:dark; background:#14181e; color:#eef2f6; border:1px solid #36404c; border-radius:10px; box-shadow:0 10px 40px #000a; font:13px/1.4 system-ui,sans-serif; text-align:left; }
     .obm.small { height:auto !important; min-height:0; width:420px !important; resize:none; }
     .obm * { box-sizing:border-box; }
-    .obm button { font:inherit; color:#e8eaed; background:#3c4043; border:0; border-radius:5px; padding:3px 9px; min-height:26px; height:auto; width:auto; cursor:pointer; }
-    .obm button:hover { background:#50555b; } .obm button.main { background:#1a73e8; } .obm button.main:hover { background:#3b87ee; } .obm button.on { background:#e8eaed; color:#1c1f24; } .obm button:disabled { opacity:.45; cursor:default; }
+    .obm button { font:inherit; color:#e8eaed; background:#2c343f; border:0; border-radius:5px; padding:3px 9px; min-height:26px; height:auto; width:auto; cursor:pointer; }
+    .obm button:hover { background:#50555b; } .obm button.main { background:#2f6fdf; } .obm button.main:hover { background:#4581ea; } .obm button.on { background:#e8eaed; color:#14181e; } .obm button:disabled { opacity:.45; cursor:default; }
     .obm :focus-visible { outline:2px solid #8ab4f8; outline-offset:1px; }
-    .obm-head,.obm-foot { display:flex; gap:8px; align-items:center; padding:8px 12px; background:#262a30; flex:none; flex-wrap:wrap; }
+    .obm-head,.obm-foot { display:flex; gap:8px; align-items:center; padding:8px 12px; background:#1a1f26; flex:none; flex-wrap:wrap; }
     .obm-foot > .main { margin-left:auto; padding:6px 18px; font-weight:600; } .obm-head { cursor:move; touch-action:none; flex-wrap:nowrap; } .obm-head b { flex:1; font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
     .obm-body { flex:1; min-height:0; display:grid; grid-template-columns:minmax(250px,1fr) minmax(300px,2.3fr) minmax(320px,1.4fr); }
     .obm-col { min-height:0; min-width:0; overflow:auto; padding:10px; display:flex; flex-direction:column; gap:8px; } .obm-col > * { flex:none; }
-    .obm-col.right { padding:0; gap:0; overflow:hidden; } .obm-top { padding:10px; display:flex; flex-direction:column; gap:8px; border-bottom:1px solid #3c4043; max-height:45%; overflow:auto; } .obm-col.right > .obm-list { flex:1; min-height:0; overflow:auto; padding:6px 10px; position:relative; }
+    .obm-col.right { padding:0; gap:0; overflow:hidden; } .obm-top { padding:10px; display:flex; flex-direction:column; gap:8px; border-bottom:1px solid #2c343f; max-height:45%; overflow:auto; } .obm-col.right > .obm-list { flex:1; min-height:0; overflow:auto; padding:6px 10px; position:relative; }
     .obm-map { position:relative; min-height:0; overflow:hidden; background:#dfe3e6; } .obm-map svg { position:absolute; inset:0; width:100%; height:100%; cursor:grab; touch-action:none; user-select:none; }
-    .obm-map [data-way] { cursor:pointer; } .obm-map .tools { position:absolute; right:8px; top:8px; display:flex; flex-direction:column; gap:5px; align-items:stretch; } .obm-map .legend { position:absolute; left:8px; bottom:8px; background:#1c1f24dd; border-radius:6px; padding:5px 8px; display:flex; gap:12px; flex-wrap:wrap; }
+    .obm-map [data-way] { cursor:pointer; } .obm-map .tools { position:absolute; right:8px; top:8px; display:flex; flex-direction:column; gap:5px; align-items:stretch; } .obm-map .legend { position:absolute; left:8px; bottom:8px; background:#14181edd; border-radius:6px; padding:5px 8px; display:flex; gap:12px; flex-wrap:wrap; }
     .obm-map .legend i { display:inline-block; width:18px; height:5px; border-radius:3px; margin-right:5px; vertical-align:middle; }
-    .obm-map .bar { position:absolute; left:8px; right:120px; top:8px; background:#1c1f24ee; border-radius:8px; padding:7px 9px; display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+    .obm-map .bar { position:absolute; left:8px; right:120px; top:8px; background:#14181eee; border-radius:8px; padding:7px 9px; display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
     .obm-map .credit { position:absolute; right:6px; bottom:4px; font-size:11px; color:#333; background:#fffb; padding:0 4px; border-radius:3px; }
     .obm h4 { margin:6px 0 0; font-size:13px; font-weight:600; color:#c4c7cc; }
-    .obm-card { border:2px solid transparent; background:#2b2f36; border-radius:8px; padding:7px 9px; cursor:pointer; display:flex; flex-direction:column; gap:3px; } .obm-card.on { border-color:#8ab4f8; } .obm-card .swatch { display:inline-block; width:11px; height:11px; border-radius:50%; margin-right:6px; }
-    .obm-line { display:flex; gap:6px; flex-wrap:wrap; align-items:center; } .obm-muted { color:#a8adb4; }
-    .obm-tag { display:inline-block; border-radius:4px; padding:0 6px; background:#3c4043; white-space:nowrap; } .obm-tag.good { background:#1e6b3c; } .obm-tag.bad { background:#b3261e; } .obm-tag.warn { background:#8a5a00; } .obm-tag.fresh { background:#00626b; } .obm-tag.trial { background:#b45309; font-weight:600; } .obm button.unsure { background:#8a5a00; padding:0 6px; min-height:20px; }
-    .obm-box { background:#2b2f36; border-radius:7px; padding:7px 9px; display:flex; flex-direction:column; gap:5px; } .obm-box.bad { background:#571b17; } .obm-box.warn { background:#4d3500; } .obm-box.good { background:#123d25; }
-    .obm-row { display:flex; gap:8px; align-items:center; padding:4px 6px; border-radius:5px; cursor:pointer; touch-action:pan-y; } .obm-row:hover { background:#30353c; } .obm-row.on { background:#174ea6; } .obm-row.off { color:#a8adb4; } .obm-row.wrong { box-shadow:inset 3px 0 #ff6b60; }
-    .obm-row .grow { flex:1; min-width:0; overflow-wrap:anywhere; } .obm-row .num { min-width:26px; text-align:right; color:#a8adb4; } .obm-row .hold { cursor:grab; color:#a8adb4; touch-action:none; padding:0 3px; }
+    .obm-card { border:2px solid transparent; background:#1f252d; border-radius:8px; padding:7px 9px; cursor:pointer; display:flex; flex-direction:column; gap:3px; } .obm-card.on { border-color:#8ab4f8; } .obm-card .swatch { display:inline-block; width:11px; height:11px; border-radius:50%; margin-right:6px; }
+    .obm-line { display:flex; gap:6px; flex-wrap:wrap; align-items:center; } .obm-muted { color:#aab4c0; }
+    .obm-tag { display:inline-block; border-radius:4px; padding:0 6px; background:#2c343f; white-space:nowrap; } .obm-tag.good { background:#1e6b3c; } .obm-tag.bad { background:#b3261e; } .obm-tag.warn { background:#8a5a00; } .obm-tag.fresh { background:#00626b; } .obm-tag.trial { background:#b45309; font-weight:600; } .obm button.unsure { background:#8a5a00; padding:0 6px; min-height:20px; }
+    .obm-box { background:#1f252d; border-radius:7px; padding:7px 9px; display:flex; flex-direction:column; gap:5px; } .obm-box.bad { background:#3a1d1c; } .obm-box.warn { background:#3a3014; } .obm-box.good { background:#173b29; }
+    .obm-row { display:flex; gap:8px; align-items:center; padding:4px 6px; border-radius:5px; cursor:pointer; touch-action:pan-y; } .obm-row:hover { background:#30353c; } .obm-row.on { background:#174ea6; } .obm-row.off { color:#aab4c0; } .obm-row.wrong { box-shadow:inset 3px 0 #ff6b60; }
+    .obm-row .grow { flex:1; min-width:0; overflow-wrap:anywhere; } .obm-row .num { min-width:26px; text-align:right; color:#aab4c0; } .obm-row .hold { cursor:grab; color:#aab4c0; touch-action:none; padding:0 3px; }
+    .obm .obr-icon { width:16px; height:16px; flex:none; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; } .obm-kinds { display:inline-flex; gap:3px; color:#aab4c0; }
+    .obm-tabs { display:flex; margin:-4px -10px 0; border-bottom:1px solid #36404c; } .obm button.obm-tab { flex:1; display:flex; flex-direction:column; align-items:center; gap:2px; padding:6px 4px 5px; border-radius:0; border-bottom:3px solid transparent; background:none; color:#aab4c0; font-size:11px; white-space:nowrap; } .obm button.obm-tab:hover { color:#eef2f6; background:none; } .obm button.obm-tab[aria-selected=true] { color:#eef2f6; font-weight:600; border-bottom-color:#8db8ff; } .obm-tab .obr-icon { width:20px; height:20px; }
     .obm-gap { color:#ffb4ab; padding:3px 6px 3px 40px; } .obm-drop { position:absolute; left:6px; right:6px; height:3px; background:#8ab4f8; border-radius:2px; pointer-events:none; }
     .obm input[type=text],.obm textarea { width:100%; font:inherit; color:#e8eaed; background:#14161a; border:1px solid #5f6368; border-radius:5px; padding:4px 7px; height:auto; min-height:0; } .obm textarea { font-family:ui-monospace,monospace; font-size:12px; resize:vertical; }
     .obm label { display:flex; gap:7px; align-items:flex-start; font-weight:400; color:inherit; } .obm label.field { flex-direction:column; gap:2px; } .obm input[type=checkbox] { width:16px; height:16px; margin:1px 0 0; flex:none; accent-color:#8ab4f8; }
@@ -334,8 +337,9 @@
    *   language: () => 'de' | 'en', graph: () => any, state: () => unknown, el: (tag: string, name: string, ...children: Array<Node | string | null | undefined | false>) => HTMLElement,
    *   button: (label: string, action: () => void, name?: string, title?: string) => HTMLButtonElement, clickable: (node: HTMLElement, action: (event: MouseEvent | KeyboardEvent) => void) => HTMLElement,
    *   nameOf: (x: Item) => string, lineOf: (w: Way) => Point[], lengthOf: (w: Way) => number, placeOf: (id: string) => Point[], isWay: (m: Member) => boolean, isStop: (m: Member) => boolean, stopRole: (tags: Tags) => 'stop' | 'platform' | null,
-   *   roads: (r: Rel) => { waysAt: WaysAt, road: boolean, forbidden: (from: string, node: string, to: string) => boolean }, stopsAlong: (r: Rel, ways: Member[]) => Stop[], along: (r: Rel, points: Point[]) => number, check: (r: Rel, draft: boolean) => Verdict,
-   *   placesCalled: (name: string) => Point[], masterOf: (r: Rel) => Rel | null, near: (a: Point, b: Point) => Way[], show: (points: Point[]) => void, selected: () => any, moveTo: (items: Item[], keys: Set<number>, at: number, road: boolean) => Item[], placeNew: (items: Item[], item: Item, road: boolean) => Item[],
+   *   icon: (name: string) => SVGSVGElement,
+   *   roads: (r: Rel) => { waysAt: WaysAt, road: Road, forbidden: (from: string, node: string, to: string) => boolean }, stopsAlong: (r: Rel, ways: Member[]) => Stop[], along: (r: Rel, points: Point[]) => number, check: (r: Rel, draft: boolean) => Verdict,
+   *   placesCalled: (name: string) => Point[], masterOf: (r: Rel) => Rel | null, near: (a: Point, b: Point) => Way[], show: (points: Point[]) => void, selected: () => any, moveTo: (items: Item[], keys: Set<number>, at: number, road: Road) => Item[], placeNew: (items: Item[], item: Item, road: Road) => Item[],
    *   tilesLeft: () => number, split: (spots: Array<{ node: string, ways: string[] }>) => boolean, load: () => void, isLoading: () => boolean, apply: (old: Rel, drives: Array<{ tags: Tags, members: Member[] }>, master: Rel | Tags, note: string) => { ids: string[], master: string } | null, undo: () => void, openRoute: (id: string) => void, message: () => string,
    * }} Api
    */
@@ -577,7 +581,7 @@
     function place() {
       if (!panel) return;
       const b = panel.getBoundingClientRect();
-      if (panel.style.left) { panel.style.left = `${Math.max(0, Math.min(b.left, innerWidth - Math.min(b.width, 200)))}px`; panel.style.top = `${Math.max(0, Math.min(b.top, innerHeight - 60))}px`; }
+      if (panel.style.left) { panel.style.left = `${Math.max(0, Math.min(b.left, innerWidth - b.width))}px`; panel.style.top = `${Math.max(0, Math.min(b.top, innerHeight - b.height))}px`; }
       drawMap();
     }
 
@@ -594,7 +598,7 @@
       panel.setAttribute('aria-label', text().title);
       // iD listens for keys on the whole page; typing here must not delete anything.
       for (const kind of /** @type {const} */ (['keydown', 'keyup', 'keypress', 'paste', 'copy', 'cut'])) panel.addEventListener(kind, (e) => e.stopPropagation());
-      if (stored && stored.w > 300 && stored.x < innerWidth - 100 && stored.y < innerHeight - 100) Object.assign(panel.style, { left: `${Math.max(0, stored.x)}px`, top: `${Math.max(0, stored.y)}px`, width: `${Math.min(stored.w, innerWidth)}px`, height: `${Math.min(stored.h, innerHeight)}px` });
+      if (stored && stored.w > 300 && stored.x < innerWidth - 100 && stored.y < innerHeight - 100) Object.assign(panel.style, { left: `${Math.max(0, Math.min(stored.x, innerWidth - stored.w))}px`, top: `${Math.max(0, Math.min(stored.y, innerHeight - stored.h))}px`, width: `${Math.min(stored.w, innerWidth)}px`, height: `${Math.min(stored.h, innerHeight)}px` });
       svg = /** @type {SVGSVGElement} */ (document.createElementNS(SVG_NS, 'svg'));
       parts = { head: el('div', 'obm-head'), left: el('div', 'obm-col'), map: el('div', 'obm-map'), right: el('div', 'obm-col right'), foot: el('div', 'obm-foot'), body: el('div', 'obm-body'), bar: el('div', 'overlay'), result: el('div', 'obm-result') };
       parts.map.append(svg, parts.bar);
@@ -892,12 +896,15 @@
         x.stops.splice(at < 0 ? x.stops.length : at, 0, { members: [{ id: m.id, type: m.type, role: api.stopRole(e.tags) ?? 'platform' }], name: e.tags.name || '', on: true, source: 'hand', metres });
         judge(x);
       });
+      /** Stop position and platform as drawings. @param {Member[]} members */
+      const kindsOf = (members) => { const node = el('span', 'obm-kinds'); for (const m of members) node.append(api.icon(m.role.startsWith('stop') ? 'stop' : 'platform')); node.title = members.map((m) => (m.role.startsWith('stop') ? t.stop : t.platform)).join(' + '); return node; };
       let number = 0;
       d.stops.forEach((x, i) => {
         if (x.on) number++;
         const hold = el('span', 'hold', '⠿');
         const row = el('div', `obm-row${x.on ? '' : ' off'}${x.on && d.verdict?.misplaced.has(x.members[0].id) ? ' wrong' : ''}`, hold, tick('', x.on, (on) => change((y) => { y.stops[i].on = on; y.stops[i].unsure = false; judge(y); })), el('span', 'num', x.on ? String(number) : '–'),
-          el('span', 'grow', el('b', '', x.name || t.unnamed), ' ', el('span', 'obm-muted', x.members.map((m) => (m.role.startsWith('stop') ? t.stop : t.platform)).join(' + '))), x.on && x.unsure && button(t.unsure, () => change((y) => { y.stops[i].unsure = false; judge(y); }), 'unsure', t.unsureTip), el('span', `obm-tag${x.source === 'old' ? '' : ' fresh'}`, { old: t.fromOld, map: t.fromMap, hand: t.byHand }[x.source]));
+          el('span', 'grow', el('b', '', x.name || t.unnamed)), kindsOf(x.members), x.on && x.unsure && button(t.unsure, () => change((y) => { y.stops[i].unsure = false; judge(y); }), 'unsure', t.unsureTip), x.source !== 'old' && el('span', 'obm-tag fresh', { map: t.fromMap, hand: t.byHand }[x.source]));
+        if (x.source === 'old') row.title = t.fromOld;
         row.dataset.row = String(i);
         api.clickable(row, () => { const p = api.placeOf(x.members[0].id); if (p.length) { fit(p); camera.zoom = 17; drawMap(); } });
         draggable(hold, list, () => {}, (at) => change((y) => { const [one] = y.stops.splice(i, 1); y.stops.splice(at > i ? at - 1 : at, 0, one); y.sorted = true; judge(y); }));
@@ -975,7 +982,14 @@
       const t = text(), list = el('div', 'obm-list'), { tab } = s;
       list.dataset.kind = `${s.at} ${tab}`;
       const count_ = { stops: d.stops.filter((x) => x.on).length, ways: d.items.length, tags: 0, checks: d.verdict?.findings.length ?? 0 };
-      const tabs = el('div', 'obm-line', ...(/** @type {const} */ (['stops', 'ways', 'tags', 'checks'])).map((name) => button(count_[name] ? `${t[name]} (${count_[name]})` : t[name], () => { if (s) { s.tab = name; render(); } }, tab === name ? 'on' : '')));
+      const tabs = el('div', 'obm-tabs', ...(/** @type {const} */ (['stops', 'ways', 'tags', 'checks'])).map((name) => {
+        const node = button(count_[name] ? `${t[name]} ${count_[name]}` : t[name], () => { if (s) { s.tab = name; render(); } }, 'obm-tab');
+        node.prepend(api.icon({ stops: 'halts', ways: 'ways', tags: 'tag', checks: 'checks' }[name]));
+        node.setAttribute('role', 'tab');
+        node.setAttribute('aria-selected', String(tab === name));
+        return node;
+      }));
+      tabs.setAttribute('role', 'tablist');
       /** @type {Array<HTMLElement | false | string>} */ let above = [];
       if (tab === 'stops') above = renderStops(d, list, rest);
       else if (tab === 'ways') above = renderWays(d, list);

@@ -3,7 +3,7 @@
     "message": "OSM Bus Relations"
   },
   "extDescription": {
-    "message": "Shows bus routes in the OSM editor iD, finds gaps in the order of their ways and helps to repair them. Saving stays up to you."
+    "message": "Checks bus, rail and ferry routes in the OSM editor iD, finds gaps and errors and helps to repair them. Saving stays up to you."
   },
   "extActionTitle": {
     "message": "OSM Bus Relations – settings"

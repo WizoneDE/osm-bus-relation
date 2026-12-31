@@ -12,248 +12,53 @@
  */
 
 /**
- * @typedef {Record<string, string>} Tags
- * @typedef {[number, number]} Point                                 Longitude, latitude.
- * @typedef {{ id: string, nodes: string[], tags: Tags }} Way
- * @typedef {{ id: string, type: string, role: string }} Member
- * @typedef {{ key: number, member: Member, way: Way | null }} Item   A way of the route; way = null: not loaded.
- * @typedef {{ enter: string, leave: string, ring: Set<string> | null, unknown: boolean, wrong: boolean }} Pass
- * @typedef {{ from: number, to: number, wrong: boolean }} Run
- * @typedef {{ passes: Pass[], gaps: number[], wrong: number[], missing: number[], cost: number, runs: Run[], net?: Net | null }} Analysis   net: only for the older scheme; null = not checked
- * @typedef {{ kind: 'apart' | 'noWayIn' | 'noWayOut', at: number[] }} Problem   at: indexes of the ways
- * @typedef {{ problems: Problem[], directed: boolean, core: Set<string> }} Net   directed = oneways could be checked; core: nodes from where everything else has to be reached
- * @typedef {'move' | 'add' | 'replace' | 'remove'} Kind
- * @typedef {{ kind: Kind, order: Item[], moved: Item[], added: Item[], removed: Item[], after: Analysis, unique: boolean }} Suggestion
- * @typedef {(node: string) => Way[]} WaysAt
- * @typedef {{ members: Member[], indexes: number[], name: string, at: number, metres: number, far: boolean, misplaced: boolean }} Halt
+ * @typedef {import('./rules.js').Tags} Tags
+ * @typedef {import('./rules.js').Point} Point
+ * @typedef {import('./rules.js').Way} Way
+ * @typedef {import('./rules.js').Member} Member
+ * @typedef {import('./rules.js').Item} Item
+ * @typedef {import('./rules.js').Pass} Pass
+ * @typedef {import('./rules.js').Run} Run
+ * @typedef {import('./rules.js').Analysis} Analysis
+ * @typedef {import('./rules.js').Problem} Problem
+ * @typedef {import('./rules.js').Net} Net
+ * @typedef {import('./rules.js').Kind} Kind
+ * @typedef {import('./rules.js').Suggestion} Suggestion
+ * @typedef {import('./rules.js').WaysAt} WaysAt
+ * @typedef {import('./rules.js').Halt} Halt
+ * @typedef {import('./rules.js').Road} Road
+ * @typedef {import('./rules.js').Relation} Relation
+ * @typedef {import('./rules.js').Restriction} Restriction
+ * @typedef {import('./rules.js').Ban} Ban
+ * @typedef {import('./rules.js').TagFinding} TagFinding
+ * @typedef {import('./rules.js').Named} Named
+ * @typedef {import('./rules.js').MasterFinding} MasterFinding
+ * @typedef {import('./rules.js').Finding} Finding
  */
 
 (() => {
   // ===========================================================================
-  // 1. Route logic
+  // 1. Route logic: suggestions and comparisons; what is right or wrong is decided in rules.js
   // ===========================================================================
 
-  /** Routes on roads and on rails; only roads have oneway rules here. */
-  const ROAD_ROUTES = new Set(['bus', 'trolleybus', 'coach', 'share_taxi', 'minibus']);
-  const RAIL_ROUTES = new Set(['tram', 'light_rail', 'subway', 'train', 'monorail']);
-  const GAP_COST = 100;
-  const WRONG_COST = 30;
+  const rules = /** @type {typeof import('./rules.js')} */ (typeof module !== 'undefined' ? require('./rules.js') : /** @type {any} */ (globalThis).__obrRules);
+  if (typeof module === 'undefined') delete /** @type {any} */ (globalThis).__obrRules;
+  const {
+    DRIVABLE, RAIL_ROUTES, ROAD_ROUTES, WORDS, analyse, analyseNet, bansOf, directions, distance,
+    finding, halfOf, haltsOf, isOldScheme, isRoute, isRouteWay, isStopRole, jointOf, kindOf, lineLength,
+    looseEnds, masterFindings, namesOfStop, nearest, orderOf, passesOf, plainValue, refFinding, restrictionFor, roleFor,
+    sameLine, sameStop, schemeOf, stopObjects, stopsFirst, tagFindings, turnBack, unfit, wayRoles,
+    STATION, bayIn, placeName, samePlace, orient, unfitWays, moreMasters, moreTags, wrongRoles, bothDirections, trackFindings,
+  } = rules;
+
   /** Only runs up to this length are re-ordered way by way. */
   const SHORT_RUN = 12;
   /** With more pieces than this the order says too little to suggest anything. */
   const MAX_RUNS = 30;
 
-  /** Stop or platform, also with the prefixes of the older scheme such as forward_stop; null = neither. @param {string} role */
-  const kindOf = (role) => /** @type {'stop' | 'platform' | null} */ (/^(?:(?:alternate|forward|backward|both)[_:])*(stop|platform)/.exec(role || '')?.[1] ?? null);
-  const isStopRole = (/** @type {string} */ role) => kindOf(role) !== null;
-  const isRouteWay = (/** @type {Member} */ m) => m.type === 'way' && !isStopRole(m.role);
-
-  /** @param {Tags} tags */
-  const isRoute = (tags) => tags.type === 'route' && (ROAD_ROUTES.has(tags.route) || RAIL_ROUTES.has(tags.route));
-
-  /**
-   * Older scheme (version 1): all directions and variants in one relation, told apart by roles at best.
-   * unknown = neither the version nor the roles say so; such a route is checked like a new one.
-   * @param {Tags} tags @param {Member[]} members @returns {'new' | 'old' | 'unknown'}
-   */
-  function schemeOf(tags, members) {
-    const version = tags['public_transport:version'];
-    if (version === '2') return 'new';
-    return version === '1' || members.some((m) => /^(forward|backward|alternate)/.test(m.role || '')) ? 'old' : 'unknown';
-  }
-  const isOldScheme = (/** @type {Tags} */ tags, /** @type {Member[]} */ members) => schemeOf(tags, members) === 'old';
-
-  /** Allowed directions of a way for the route. @param {Tags} tags @param {boolean} road @returns {{ forward: boolean, backward: boolean }} */
-  function directions(tags, road) {
-    if (!road) return { forward: true, backward: true };
-    const implied = tags.junction === 'roundabout' || tags.junction === 'circular' || tags.highway === 'motorway' ? 'yes' : 'no';
-    const value = tags['oneway:bus'] ?? tags['oneway:psv'] ?? tags['oneway:motor_vehicle'] ?? tags['oneway:vehicle'] ?? tags.oneway ?? implied;
-    const opposite = [tags.busway, tags['busway:left'], tags['busway:right'], tags['busway:both']].some((v) => /^opposite/.test(v || ''));
-    if (opposite) return { forward: true, backward: true };
-    if (/^(yes|true|1)$/.test(value)) return { forward: true, backward: false };
-    if (/^(-1|reverse)$/.test(value)) return { forward: false, backward: true };
-    return { forward: true, backward: true };
-  }
-
-  /** @type {Pass} */
-  const UNKNOWN = { enter: '', leave: '', ring: null, unknown: true, wrong: false };
-
-  /** The ways a route can drive along this member. @param {Item} item @param {boolean} road @returns {Pass[]} */
-  function passesOf({ way }, road) {
-    if (!way || way.nodes.length < 2) return [UNKNOWN];
-    const first = way.nodes[0], last = way.nodes[way.nodes.length - 1];
-    // Roundabouts and other closed ways may be entered and left anywhere.
-    if (first === last) return [{ enter: '', leave: '', ring: new Set(way.nodes), unknown: false, wrong: false }];
-    const allowed = directions(way.tags, road);
-    return [
-      { enter: first, leave: last, ring: null, unknown: false, wrong: !allowed.forward },
-      { enter: last, leave: first, ring: null, unknown: false, wrong: !allowed.backward },
-    ];
-  }
-
-  /** @param {Pass} a @param {Pass} b */
-  function connects(a, b) {
-    if (a.unknown || b.unknown) return true;
-    if (a.ring && b.ring) { for (const n of a.ring) if (b.ring.has(n)) return true; return false; }
-    if (a.ring) return a.ring.has(b.enter);
-    if (b.ring) return b.ring.has(a.leave);
-    return a.leave === b.enter;
-  }
-
-  /**
-   * Finds the best way to drive the members in the given order (each way forwards or
-   * backwards) and reports what is wrong with it.
-   * gaps: index i = no connection between member i-1 and i.
-   * @param {Item[]} items @param {boolean} road @returns {Analysis}
-   */
-  function analyse(items, road) {
-    /** @type {Pass[][]} */ const options = items.map((item) => passesOf(item, road));
-    /** @type {number[][]} */ const cost = [];
-    /** @type {number[][]} */ const from = [];
-    options.forEach((list, i) => {
-      cost.push([]);
-      from.push([]);
-      list.forEach((pass) => {
-        let best = i ? Infinity : 0, origin = 0;
-        if (i) options[i - 1].forEach((before, j) => {
-          const c = cost[i - 1][j] + (connects(before, pass) ? 0 : GAP_COST);
-          if (c < best) { best = c; origin = j; }
-        });
-        cost[i].push(best + (pass.wrong ? WRONG_COST : 0));
-        from[i].push(origin);
-      });
-    });
-    /** @type {Pass[]} */ const passes = [];
-    let total = 0;
-    if (items.length) {
-      const last = cost[items.length - 1];
-      total = Math.min(...last);
-      for (let i = items.length - 1, k = last.indexOf(total); i >= 0; k = from[i][k], i--) passes[i] = options[i][k];
-    }
-    /** @type {number[]} */ const gaps = [], /** @type {number[]} */ wrong = [], /** @type {number[]} */ missing = [];
-    /** @type {Run[]} */ const runs = [];
-    passes.forEach((pass, i) => {
-      const gap = i > 0 && !connects(passes[i - 1], pass);
-      if (gap) gaps.push(i);
-      if (pass.wrong) wrong.push(i);
-      if (pass.unknown) missing.push(i);
-      if (!i || gap || passes[i - 1].wrong !== pass.wrong) runs.push({ from: i, to: i, wrong: pass.wrong });
-      else runs[runs.length - 1].to = i;
-    });
-    return { passes, gaps, wrong, missing, cost: total, runs };
-  }
-
-  // --- Older scheme: a network instead of a drive ---------------------------------
-
-  /** @param {Iterable<string>} starts @param {Array<Map<string, string[]>>} maps @returns {Set<string>} */
-  function reachable(starts, ...maps) {
-    const seen = new Set(starts), open = [...seen];
-    for (let n = open.pop(); n !== undefined; n = open.pop()) {
-      for (const map of maps) for (const to of map.get(n) ?? []) if (!seen.has(to)) { seen.add(to); open.push(to); }
-    }
-    return seen;
-  }
-
-  /**
-   * Checks ways that are in no particular order: do they hang together, and can each be reached and
-   * left again along the ways of the relation? All ways must be loaded.
-   * @param {Item[]} items @param {boolean} road @returns {Net}
-   */
-  function netOf(items, road) {
-    /** @type {Map<string, string[]>} */ const next = new Map();
-    /** @type {Map<string, string[]>} */ const before = new Map();
-    const link = (/** @type {Map<string, string[]>} */ map, /** @type {string} */ a, /** @type {string} */ b) => { const list = map.get(a); if (list) list.push(b); else map.set(a, [b]); };
-    const nodesAt = items.map(({ way }) => way?.nodes ?? []);
-    items.forEach(({ way }) => {
-      if (!way) return;
-      const allowed = directions(way.tags, road);
-      for (let i = 1; i < way.nodes.length; i++) {
-        const [a, b] = [way.nodes[i - 1], way.nodes[i]];
-        if (allowed.forward) { link(next, a, b); link(before, b, a); }
-        if (allowed.backward) { link(next, b, a); link(before, a, b); }
-      }
-    });
-
-    /** @type {Problem[]} */ const problems = [];
-    /** @type {number[][]} */ const pieces = [];
-    const placed = new Set();
-    nodesAt.forEach((nodes, i) => {
-      if (placed.has(i) || !nodes.length) return;
-      const all = reachable([nodes[0]], next, before), piece = nodesAt.flatMap((list, k) => (list.length && all.has(list[0]) ? [k] : []));
-      for (const k of piece) placed.add(k);
-      pieces.push(piece);
-    });
-    pieces.sort((a, b) => b.length - a.length);
-    const [main = [], ...others] = pieces;
-    for (const at of others) problems.push({ kind: 'apart', at });
-    const inMain = new Set(main.flatMap((i) => nodesAt[i]));
-
-    // Parts within which every place can be reached from every other (Kosaraju's algorithm).
-    /** @type {string[]} */ const order = [];
-    const seen = new Set();
-    for (const root of inMain) {
-      if (seen.has(root)) continue;
-      seen.add(root);
-      const stack = [{ node: root, i: 0 }];
-      while (stack.length) {
-        const top = stack[stack.length - 1], to = next.get(top.node)?.[top.i++];
-        if (to === undefined) { order.push(top.node); stack.pop(); } else if (!seen.has(to)) { seen.add(to); stack.push({ node: to, i: 0 }); }
-      }
-    }
-    /** @type {Map<string, number>} */ const part = new Map();
-    let parts = 0;
-    for (const root of order.reverse()) {
-      if (part.has(root)) continue;
-      const open = [root], id = parts++;
-      part.set(root, id);
-      for (let n = open.pop(); n !== undefined; n = open.pop()) for (const to of before.get(n) ?? []) if (!part.has(to)) { part.set(to, id); open.push(to); }
-    }
-    /** Has the way a stretch whose ends both fulfil this? @param {number} i @param {(a: string, b: string) => boolean} test */
-    const stretch = (i, test) => nodesAt[i].some((n, k) => k > 0 && test(nodesAt[i][k - 1], n));
-    /** @type {number[]} */ const size = Array(parts).fill(0);
-    for (const i of main) {
-      const inside = new Set(nodesAt[i].filter((n, k) => k > 0 && part.get(n) === part.get(nodesAt[i][k - 1])).map((n) => part.get(n)));
-      for (const id of inside) if (id !== undefined) size[id]++;
-    }
-    const largest = Math.max(0, ...size), best = size.indexOf(largest);
-    // A relation with a single direction has no such part; reaching and leaving means nothing there.
-    if (!road || largest * 2 < main.length) return { problems, directed: false, core: inMain };
-
-    const core = new Set([...inMain].filter((n) => part.get(n) === best)), into = reachable(core, next);
-    /** @type {Map<number, Problem['kind']>} */ const left = new Map();
-    for (const i of main) if (!stretch(i, (a, b) => core.has(a) && core.has(b))) left.set(i, stretch(i, (a, b) => into.has(a) && into.has(b)) ? 'noWayOut' : 'noWayIn');
-    while (left.size) {
-      const [[first, kind]] = left, at = [first], nodes = new Set(nodesAt[first].filter((n) => !core.has(n)));
-      left.delete(first);
-      for (let grown = true; grown;) {
-        grown = false;
-        for (const [i, other] of left) {
-          if (other !== kind || !nodesAt[i].some((n) => nodes.has(n))) continue;
-          for (const n of nodesAt[i]) if (!core.has(n)) nodes.add(n);
-          at.push(i);
-          left.delete(i);
-          grown = true;
-        }
-      }
-      problems.push({ kind, at: at.sort((a, b) => a - b) });
-    }
-    return { problems, directed: true, core };
-  }
-
-  /** Like analyse(), for the older scheme: order means nothing, so there are no gaps, only problems of the network. @param {Item[]} items @param {boolean} road @returns {Analysis} */
-  function analyseNet(items, road) {
-    const { passes, missing, cost } = analyse(items, road);
-    // Ways that do form one drive are fine as they are.
-    const net = !items.length || missing.length ? null : cost ? netOf(items, road) : { problems: [], directed: road, core: new Set(items.flatMap((x) => x.way?.nodes ?? [])) };
-    return {
-      passes: passes.map((pass, i) => (pass.wrong ? passesOf(items[i], road).find((p) => !p.wrong) ?? pass : pass)),
-      gaps: [], wrong: [], missing, cost: 0, runs: items.length ? [{ from: 0, to: items.length - 1, wrong: false }] : [], net,
-    };
-  }
-
   /**
    * Loaded roads that connect a problem of the network; at most one suggestion, for the first problem that has one.
-   * @param {Item[]} items @param {boolean} road @param {Analysis} now @param {{ waysAt: WaysAt, lengthOf: (w: Way) => number }} network @returns {Suggestion[]}
+   * @param {Item[]} items @param {Road} road @param {Analysis} now @param {{ waysAt: WaysAt, lengthOf: (w: Way) => number }} network @returns {Suggestion[]}
    */
   function suggestNet(items, road, now, network) {
     for (const problem of now.net?.problems ?? []) {
@@ -287,7 +92,7 @@
     return [];
   }
 
-  /** Nodes where the route can leave (or enter) the piece whose last (first) member this is. @param {Item} item @param {boolean} road @param {'enter' | 'leave'} side @param {Pass} pass @param {boolean} alone */
+  /** Nodes where the route can leave (or enter) the piece whose last (first) member this is. @param {Item} item @param {Road} road @param {'enter' | 'leave'} side @param {Pass} pass @param {boolean} alone */
   function doors(item, road, side, pass, alone) {
     const list = alone ? passesOf(item, road).filter((p) => !p.wrong) : [pass];
     return new Set(list.flatMap((p) => (p.ring ? [...p.ring] : [p[side]])));
@@ -295,7 +100,7 @@
 
   /**
    * All orders in which some of the pool's ways lead from one of the start nodes to one of the target nodes.
-   * @param {Set<string>} starts @param {Set<string>} targets @param {Item[]} pool @param {boolean} road @returns {Item[][]}
+   * @param {Set<string>} starts @param {Set<string>} targets @param {Item[]} pool @param {Road} road @returns {Item[][]}
    */
   function pathsThrough(starts, targets, pool, road) {
     /** @type {Item[][]} */ const found = [];
@@ -343,7 +148,7 @@
 
   const keysOf = (/** @type {Item[]} */ items) => items.map((x) => x.key).join();
 
-  /** Re-orderings that make the route better, best first. @param {Item[]} items @param {boolean} road @param {Analysis} now */
+  /** Re-orderings that make the route better, best first. @param {Item[]} items @param {Road} road @param {Analysis} now */
   function betterOrders(items, road, now) {
     const { runs, passes } = now;
     /** @type {Map<string, { order: Item[], moved: Item[], after: Analysis }>} */ const found = new Map();
@@ -391,16 +196,10 @@
     return [...found.values()].sort((a, b) => a.after.cost - b.after.cost || a.moved.length - b.moved.length);
   }
 
-  /** @param {Point} a @param {Point} b  Metres. */
-  function distance(a, b) {
-    const rad = Math.PI / 180;
-    return Math.hypot((b[0] - a[0]) * Math.cos((a[1] + b[1]) / 2 * rad), b[1] - a[1]) * 111195;
-  }
-
   /**
    * Shortest legal drive over loaded roads that are not in `avoid`.
    * @param {Set<string>} starts @param {Set<string>} targets @param {WaysAt} waysAt @param {(w: Way) => number} lengthOf
-   * @param {Set<string>} avoid @param {boolean} road @returns {Way[] | null}
+   * @param {Set<string>} avoid @param {Road} road @returns {Way[] | null}
    */
   function drive(starts, targets, waysAt, lengthOf, avoid, road) {
     /** @type {Map<string, { cost: number, path: Way[], done: boolean }>} */ const seen = new Map();
@@ -432,7 +231,7 @@
   /**
    * Suggestions to repair the route: first the re-orderings one after the other (each builds
    * on the one before), then what re-ordering cannot solve: missing, wrong or surplus ways.
-   * @param {Item[]} items @param {boolean} road @param {{ waysAt: WaysAt, lengthOf: (w: Way) => number }} [network]
+   * @param {Item[]} items @param {Road} road @param {{ waysAt: WaysAt, lengthOf: (w: Way) => number }} [network]
    * @returns {Suggestion[]}
    */
   function suggest(items, road, network) {
@@ -463,7 +262,7 @@
     return list;
   }
 
-  /** Closes a gap, or drives round a wrong oneway, over roads the route does not use there yet. @param {Item[]} items @param {boolean} road @param {Analysis} now @param {{ waysAt: WaysAt, lengthOf: (w: Way) => number }} network @param {() => number} newKey @returns {Suggestion | null} */
+  /** Closes a gap, or drives round a wrong oneway, over roads the route does not use there yet. @param {Item[]} items @param {Road} road @param {Analysis} now @param {{ waysAt: WaysAt, lengthOf: (w: Way) => number }} network @param {() => number} newKey @returns {Suggestion | null} */
   function reroute(items, road, now, network, newKey) {
     /** Places to repair: members from..to-1 may be replaced. @type {Array<[number, number]>} */
     const places = [...now.gaps.map((g) => /** @type {[number, number]} */ ([g, g])),
@@ -493,7 +292,7 @@
     return null;
   }
 
-  /** A short piece the route is better off without. @param {Item[]} items @param {boolean} road @param {Analysis} now @returns {Suggestion | null} */
+  /** A short piece the route is better off without. @param {Item[]} items @param {Road} road @param {Analysis} now @returns {Suggestion | null} */
   function dropPiece(items, road, now) {
     /** @type {Suggestion | null} */ let best = null;
     for (const run of now.runs) {
@@ -509,7 +308,7 @@
   /**
    * Puts the given members in front of position `at` (counted in the current list). If they
    * connect better in another order among themselves, that order is used.
-   * @param {Item[]} items @param {Set<number>} keys @param {number} at @param {boolean} road
+   * @param {Item[]} items @param {Set<number>} keys @param {number} at @param {Road} road
    * @returns {{ order: Item[], after: Analysis }}
    */
   function moveTo(items, keys, at, road) {
@@ -531,7 +330,7 @@
     return /** @type {{ order: Item[], after: Analysis }} */ (best);
   }
 
-  /** Best place for a way that is not in the route yet. @param {Item[]} items @param {Item} item @param {boolean} road */
+  /** Best place for a way that is not in the route yet. @param {Item[]} items @param {Item} item @param {Road} road */
   function placeNew(items, item, road) {
     /** @type {{ order: Item[], after: Analysis } | null} */ let best = null;
     // Later places win ties, so without any connection it goes to the end.
@@ -541,13 +340,6 @@
       if (!best || after.cost <= best.after.cost) best = { order, after };
     }
     return /** @type {{ order: Item[], after: Analysis }} */ (best);
-  }
-
-  /** Role a stop or platform should have, judged by its tags; null = it is neither. @param {Tags} tags @returns {'stop' | 'platform' | null} */
-  function roleFor(tags) {
-    if (tags.public_transport === 'stop_position') return 'stop';
-    if (tags.public_transport === 'platform' || tags.highway === 'platform' || tags.railway === 'platform' || tags.highway === 'bus_stop') return 'platform';
-    return null;
   }
 
   /**
@@ -588,106 +380,15 @@
     return members.map((m) => (isStopRole(m.role) ? stops[next++] : m));
   }
 
-  /** PTv2 wants stops and platforms first, then the ways. @param {Member[]} members @returns {Member[] | null}  null = already so. */
-  function stopsFirst(members) {
-    const firstWay = members.findIndex(isRouteWay);
-    if (firstWay < 0 || !members.slice(firstWay).some((m) => isStopRole(m.role))) return null;
-    return [...members.filter((m) => isStopRole(m.role)), ...members.filter((m) => !isStopRole(m.role))];
-  }
-
   // --- Stops along the route --------------------------------------------------
-
-  /** Distance of a point to a line, how far along it the nearest point lies, and on which side (1 left, -1 right). @param {Point} p @param {Point[]} line */
-  function nearest(p, line) {
-    const kx = Math.cos(p[1] * Math.PI / 180) * 111195, ky = 111195;
-    let best = Infinity, along = 0, walked = 0, side = 0;
-    for (let i = 1; i < line.length; i++) {
-      const ax = (line[i - 1][0] - p[0]) * kx, ay = (line[i - 1][1] - p[1]) * ky;
-      const dx = (line[i][0] - p[0]) * kx - ax, dy = (line[i][1] - p[1]) * ky - ay;
-      const len = Math.hypot(dx, dy);
-      const t = len ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (len * len))) : 0;
-      const d = Math.hypot(ax + t * dx, ay + t * dy);
-      if (d < best) { best = d; along = walked + t * len; side = d < 1 ? 0 : Math.sign(dy * ax - dx * ay); }
-      walked += len;
-    }
-    return { distance: best, along, length: walked, side };
-  }
-
-  /**
-   * Groups stop and platform members into halts and finds where the route passes them.
-   * A halt is misplaced if it is not part of the longest sequence in driving order.
-   * @param {Member[]} members
-   * @param {(m: Member) => { name: string, points: Point[] } | null} describe   null = not loaded
-   * @param {Point[][]} lines   Geometry of the route's ways in driving direction; empty = unknown
-   * @returns {Halt[]}
-   */
-  function haltsOf(members, describe, lines) {
-    /** @type {Array<Halt & { points: Point[], kinds: string[], places: Array<{ at: number, metres: number, distance: number }> }>} */ const halts = [];
-    members.forEach((m, index) => {
-      const kind = kindOf(m.role);
-      if (!kind) return;
-      const info = describe(m);
-      const points = info?.points ?? [];
-      const last = halts[halts.length - 1];
-      const near = last?.points.length && points.length ? Math.min(...points.map((p) => distance(p, last.points[0]))) < 120 : false;
-      const sameName = !last?.name || !info?.name || sameStop(last.name, info.name);
-      if (last && near && sameName && !last.kinds.includes(kind) && last.indexes[last.indexes.length - 1] === index - 1) {
-        last.members.push(m); last.indexes.push(index); last.kinds.push(kind);
-        last.name ||= info?.name ?? '';
-        // The stop position lies on the road, so it is the better measure.
-        if (kind === 'stop') last.points = points;
-      } else {
-        halts.push({ members: [m], indexes: [index], kinds: [kind], points, name: info?.name ?? '', at: -1, metres: 0, far: false, misplaced: false, places: [] });
-      }
-    });
-
-    /** @type {number[]} */ const offsets = [];
-    let total = 0;
-    for (const line of lines) {
-      offsets.push(total);
-      for (let i = 1; i < line.length; i++) total += distance(line[i - 1], line[i]);
-    }
-    for (const halt of halts) {
-      if (!halt.points.length) continue;
-      const all = lines.map((line, at) => {
-        let best = { distance: Infinity, along: 0 };
-        for (const p of halt.points) { const n = nearest(p, line); if (n.distance < best.distance) best = n; }
-        return { at, metres: offsets[at] + best.along, distance: best.distance };
-      }).filter((x) => x.distance < 80);
-      const closest = Math.min(...all.map((x) => x.distance));
-      // Of neighbouring ways only the closest counts; the route may come by again later.
-      for (const x of all.filter((y) => y.distance < closest + 20)) {
-        const last = halt.places[halt.places.length - 1];
-        if (last && x.metres - last.metres < 150) { if (x.distance < last.distance - 0.1) halt.places[halt.places.length - 1] = x; }
-        else halt.places.push(x);
-      }
-      halt.far = !halt.places.length && lines.some((l) => l.length > 0);
-    }
-
-    // Longest sequence of halts whose places do not go backwards.
-    const TOLERANCE = 30;
-    /** @type {Array<{ halt: number, place: number, size: number, from: number }>} */ const chain = [];
-    halts.forEach((halt, h) => halt.places.forEach((place, p) => {
-      let size = 1, from = -1;
-      chain.forEach((c, i) => {
-        if (c.halt < h && c.size + 1 > size && halts[c.halt].places[c.place].metres <= place.metres + TOLERANCE) { size = c.size + 1; from = i; }
-      });
-      chain.push({ halt: h, place: p, size, from });
-    }));
-    let end = chain.reduce((best, c, i) => (best < 0 || c.size > chain[best].size ? i : best), -1);
-    for (const halt of halts) halt.misplaced = halt.places.length > 0;
-    for (; end >= 0; end = chain[end].from) {
-      const halt = halts[chain[end].halt], place = halt.places[chain[end].place];
-      halt.misplaced = false; halt.at = place.at; halt.metres = place.metres;
-    }
-    for (const halt of halts) if (halt.misplaced) { const [p] = [...halt.places].sort((a, b) => a.distance - b.distance); halt.at = p.at; halt.metres = p.metres; }
-    return halts.map(({ members: list, indexes, name, at, metres, far, misplaced }) => ({ members: list, indexes, name, at, metres, far, misplaced }));
-  }
 
   /** Halts in driving order; those without a known place stay behind their predecessor. @param {Halt[]} halts */
   function sortedHalts(halts) {
     const result = halts.filter((h) => !h.misplaced);
     for (const halt of halts.filter((h) => h.misplaced)) {
+      // The other half of the same stop: stop position first, then the platform.
+      const half = halfOf(halt, halts), beside = half ? result.indexOf(half) : -1;
+      if (beside >= 0) { result.splice(beside + (halt.kinds.includes('stop') ? 0 : 1), 0, halt); continue; }
       let at = result.findIndex((h) => h.at >= 0 && h.metres > halt.metres);
       if (at < 0) at = result.length;
       result.splice(at, 0, halt);
@@ -695,212 +396,13 @@
     return result;
   }
 
-  // --- Turn restrictions --------------------------------------------------------
-
-  /**
-   * @typedef {{ id: string, tags: Tags, members: Member[] }} Relation
-   * @typedef {{ id: string, value: string, sometimes: boolean, from: Set<string>, to: Set<string>, node: string | null, ways: string[] }} Restriction
-   * @typedef {{ id: string, value: string, sometimes: boolean, at: number, to: number, node: string }} Ban   Members at..to are driven although the restriction forbids it.
-   */
-
-  /** Vehicle keys from special to general, after the hierarchy on the OSM wiki page Key:access. @param {string} mode  Value of route=* */
-  const vehicleKeys = (mode) => [...new Set([mode, ...(mode === 'coach' ? ['tourist_bus'] : []), 'bus', 'psv', 'motor_vehicle', 'vehicle'])];
-  const TURN = /^(no|only)_(left_turn|right_turn|straight_on|u_turn)$|^no_(entry|exit)$/;
-
-  /**
-   * What a restriction relation means for this kind of route; null = nothing, or it is broken.
-   * A more special vehicle key wins over a more general one, and a condition over a plain value of the same key.
-   * @param {Relation} relation @param {string} mode @returns {Restriction | null}
-   */
-  function restrictionFor({ id, tags, members }, mode) {
-    const keys = vehicleKeys(mode), [, only] = /^restriction(?::(.+))?$/.exec(tags.type || '') ?? [null, null];
-    if (only === null || (only && !keys.includes(only))) return null;
-    const excepted = (tags.except || '').split(/[;,]/).some((v) => keys.includes(v.trim()));
-    let value = '', sometimes = ['day_on', 'day_off', 'hour_on', 'hour_off'].some((k) => tags[k]);
-    for (const key of [...keys.map((k) => `restriction:${k}`), 'restriction']) {
-      // An exception refers to the general restriction, not to one made for this vehicle.
-      if (key === 'restriction' && excepted) break;
-      const plain = tags[key], timed = tags[`${key}:conditional`];
-      if (timed) { sometimes = true; value ||= timed.split('@')[0].trim(); }
-      if (plain) { if (TURN.test(plain) || !timed) value = plain; break; }
-    }
-    if (!TURN.test(value)) return null;
-    const ids = (/** @type {string} */ role, /** @type {string} */ type) => members.filter((m) => m.role === role && m.type === type).map((m) => m.id);
-    const from = ids('from', 'way'), to = ids('to', 'way'), ways = ids('via', 'way'), nodes = ids('via', 'node');
-    if (!from.length || !to.length || (!ways.length && nodes.length !== 1)) return null;
-    if ((from.length > 1 && value !== 'no_entry') || (to.length > 1 && value !== 'no_exit')) return null;
-    return { id, value, sometimes, from: new Set(from), to: new Set(to), node: ways.length ? null : nodes[0], ways };
-  }
-
-  /** The node at which the route changes from one member to the next, if that is certain. @param {Pass} a @param {Pass} b */
-  function jointOf(a, b) {
-    if (a.unknown || b.unknown) return null;
-    if (a.ring && b.ring) { const shared = [...a.ring].filter((n) => b.ring?.has(n)); return shared.length === 1 ? shared[0] : null; }
-    const node = a.ring ? b.enter : a.leave;
-    return connects(a, b) ? node : null;
-  }
-
-  /**
-   * Turns of the route that a restriction forbids.
-   * @param {Item[]} items @param {Pass[]} passes @param {(way: string) => Restriction[]} startingAt  Restrictions with this way as "from"
-   * @param {(way: string) => Way | null} wayOf @returns {Ban[]}
-   */
-  function bansOf(items, passes, startingAt, wayOf) {
-    /** @type {Ban[]} */ const bans = [];
-    const joints = items.map((_x, i) => (i ? jointOf(passes[i - 1], passes[i]) : null));
-    items.forEach((item, i) => {
-      if (i + 1 >= items.length || !joints[i + 1]) return;
-      for (const r of startingAt(item.member.id)) {
-        const n = r.ways.length;
-        if (n) {
-          const driven = items.slice(i + 1, i + 1 + n).map((x) => x.member.id);
-          if (driven.length < n || r.ways.some((w) => !driven.includes(w))) continue;
-        }
-        const last = i + 1 + n, node = joints[last];
-        // Without the member behind it, or across a gap, nothing can be said.
-        if (last >= items.length || !node || joints.slice(i + 1, last).some((x) => !x)) continue;
-        if (!n && node !== r.node) continue;
-        const hits = r.to.has(items[last].member.id);
-        if (r.value.startsWith('no_')) { if (!hits) continue; }
-        // "only" needs its way to be there and to start here, otherwise the relation itself is broken.
-        else if (hits || ![...r.to].every((id) => wayOf(id)?.nodes.includes(node))) continue;
-        bans.push({ id: r.id, value: r.value, sometimes: r.sometimes, at: i, to: last, node });
-      }
-    });
-    return bans;
-  }
-
-  // --- Names ----------------------------------------------------------------------
-
-  /** Words that say too little to tell two stops apart. */
-  const GENERIC = new Set(['strasse', 'platz', 'weg', 'allee', 'bahnhof', 'hauptbahnhof', 'bahn', 'nord', 'sued', 'ost', 'west', 'mitte', 'kirche', 'schule', 'sankt', 'station', 'street', 'road', 'square', 'north', 'south', 'east', 'halt', 'haltestelle', 'busbahnhof']);
-
-  /** @param {string} name @returns {string[]} */
-  const wordsOf = (name) => name.toLowerCase().replace(/ß/g, 'ss').replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').normalize('NFD').replace(/\p{M}/gu, '')
-    .replace(/str(\.|(?=$|[^\p{L}\p{N}]))/gu, 'strasse ').replace(/pl\./g, 'platz ').replace(/(^|[^\p{L}])st\.?(?=\s|-)/gu, '$1sankt ').replace(/hbf\b\.?/g, 'hauptbahnhof ').replace(/(bhf|(?<!\p{L})bf)\b\.?/gu, 'bahnhof ')
-    .split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-
-  /** The same place, perhaps with the town in front or abbreviated. @param {string} a @param {string} b */
-  function sameStop(a, b) {
-    const p = wordsOf(a), q = wordsOf(b);
-    if (!p.length || !q.length) return false;
-    return p.join('') === q.join('') || p.every((w) => q.includes(w)) || q.every((w) => p.includes(w));
-  }
-
-  /** One small typing difference. @param {string} a @param {string} b */
-  function almost(a, b) {
-    if (Math.min(a.length, b.length) < 6 || Math.abs(a.length - b.length) > 1) return false;
-    let i = 0, j = 0;
-    while (i < a.length && a[i] === b[i]) i++;
-    while (j < Math.min(a.length, b.length) - i && a[a.length - 1 - j] === b[b.length - 1 - j]) j++;
-    return Math.max(a.length, b.length) - i - j <= 1;
-  }
-
-  /** Could `from`/`to` mean this stop? In doubt yes. @param {string} a @param {string} b @param {Set<string>} [ignore]  Words that say nothing here, e.g. the town */
-  function similarName(a, b, ignore = new Set()) {
-    if (sameStop(a, b)) return true;
-    const p = wordsOf(a), q = wordsOf(b), [x, y] = [p.join(''), q.join('')];
-    if (Math.min(x.length, y.length) >= 4 && (x.includes(y) || y.includes(x))) return true;
-    return p.some((w) => w.length > 3 && !GENERIC.has(w) && !ignore.has(w) && q.some((v) => v === w || almost(v, w)));
-  }
-
-  // --- Tags -------------------------------------------------------------------------
-
-  /**
-   * @typedef {{ kind: 'noFrom' | 'noTo' | 'noVersion' | 'fromDiffers' | 'toDiffers' | 'swapped', value: string, halt: string, change: Tags | null }} TagFinding
-   */
-
-  /** Built like public transport version 2: stops first, then ways without direction roles. @param {Member[]} members */
-  const looksLikeV2 = (members) => !stopsFirst(members) && members.filter((m) => /^(stop|platform)(_(entry|exit)_only)?$/.test(m.role)).length > 1 && members.some(isRouteWay)
-    && members.every((m) => /^((stop|platform)(_(entry|exit)_only)?|hail_and_ride)?$/.test(m.role || ''));
-
-  /**
-   * @param {Tags} tags @param {Member[]} members @param {{ first: string, last: string } | null} ends   Names of the first and last halt; null = not known for certain
-   * @param {boolean} inOrder   All ways are known and form one drive
-   * @returns {TagFinding[]}
-   */
-  function tagFindings(tags, members, ends, inOrder) {
-    /** @type {TagFinding[]} */ const list = [];
-    if (!tags['public_transport:version'] && inOrder && looksLikeV2(members)) list.push({ kind: 'noVersion', value: '', halt: '', change: { 'public_transport:version': '2' } });
-    if (!tags.from) list.push({ kind: 'noFrom', value: '', halt: ends?.first ?? '', change: ends?.first ? { from: ends.first } : null });
-    if (!tags.to) list.push({ kind: 'noTo', value: '', halt: ends?.last ?? '', change: ends?.last ? { to: ends.last } : null });
-    if (!ends) return list;
-    // The town in front of both names says nothing about which end is meant.
-    const ignore = new Set(wordsOf(ends.first).filter((w) => wordsOf(ends.last).includes(w)));
-    const fits = (/** @type {string | undefined} */ tag, /** @type {string} */ halt) => !tag || !halt || similarName(tag, halt, ignore);
-    const from = fits(tags.from, ends.first), to = fits(tags.to, ends.last);
-    if (!from && !to && fits(tags.from, ends.last) && fits(tags.to, ends.first)) return [...list, { kind: 'swapped', value: `${tags.from} → ${tags.to}`, halt: `${ends.first} → ${ends.last}`, change: { from: tags.to, to: tags.from } }];
-    if (!from) list.push({ kind: 'fromDiffers', value: tags.from, halt: ends.first, change: { from: ends.first } });
-    if (!to) list.push({ kind: 'toDiffers', value: tags.to, halt: ends.last, change: { to: ends.last } });
-    return list;
-  }
-
-  // --- Route master -------------------------------------------------------------------
-
-  /**
-   * @typedef {{ id: string, tags: Tags }} Named
-   * @typedef {{ kind: 'tag', route: string, key: string, own: string, value: string, master: string } | { kind: 'noRef' | 'oneWay', master: string }
-   *   | { kind: 'variant', route: string, master: string } | { kind: 'noMaster', routes: string[] }} MasterFinding
-   */
-
-  const MASTER_KEYS = ['ref', 'operator', 'network'];
-  const plainValue = (/** @type {string | undefined} */ v) => (v || '').split(';').map((x) => x.trim().replace(/\s+/g, ' ')).filter(Boolean).sort().join(';');
-
-  /** Same line as far as the tags tell; needs the ref and one more tag that both have. @param {Tags} a @param {Tags} b */
-  function sameLine(a, b) {
-    if (!a.ref || plainValue(a.ref) !== plainValue(b.ref)) return false;
-    const both = ['network', 'operator'].filter((k) => a[k] && b[k]);
-    return both.length > 0 && both.every((k) => plainValue(a[k]) === plainValue(b[k]));
-  }
-
-  /**
-   * @param {Named} route   The opened route
-   * @param {Relation[]} masters   All loaded route masters
-   * @param {Named[]} routes   All loaded routes, the opened one included
-   * @returns {{ findings: MasterFinding[], masters: Relation[], unloaded: string[] }}   unloaded: variants nothing is known about
-   */
-  function masterFindings(route, masters, routes) {
-    /** @type {MasterFinding[]} */ const findings = [];
-    const mode = route.tags.route, known = new Map(routes.map((r) => [r.id, r]));
-    const holds = (/** @type {Relation} */ m, /** @type {string} */ id) => m.members.some((x) => x.id === id);
-    const own = masters.filter((m) => holds(m, route.id));
-    const free = routes.filter((r) => r.tags.route === mode && !masters.some((m) => holds(m, r.id)));
-    /** @type {Set<string>} */ const unloaded = new Set();
-    for (const master of own) {
-      const ids = master.members.filter((m) => m.type === 'relation').map((m) => m.id);
-      const variants = /** @type {Named[]} */ (ids.map((id) => known.get(id)).filter(Boolean));
-      for (const id of ids) if (!known.has(id)) unloaded.add(id);
-      if (!master.tags.ref && route.tags.ref) findings.push({ kind: 'noRef', master: master.id });
-      for (const variant of [...variants].sort((a, b) => Number(b.id === route.id) - Number(a.id === route.id))) {
-        for (const key of MASTER_KEYS) {
-          const [a, b] = [variant.tags[key], master.tags[key]];
-          // A tag that only one of them has is no contradiction.
-          if (a && b && plainValue(a) !== plainValue(b)) findings.push({ kind: 'tag', route: variant.id, key, own: a, value: b, master: master.id });
-        }
-      }
-      const missing = free.filter((r) => [master, ...variants].some((v) => sameLine(r.tags, v.tags)));
-      for (const r of missing) findings.push({ kind: 'variant', route: r.id, master: master.id });
-      const { from, to, roundtrip } = route.tags;
-      if (ids.length === 1 && !missing.length && roundtrip !== 'yes' && from && to && !sameStop(from, to)) findings.push({ kind: 'oneWay', master: master.id });
-    }
-    if (!own.length) {
-      const fitting = masters.filter((m) => m.tags.route_master === mode && (sameLine(route.tags, m.tags) || m.members.some((x) => { const r = known.get(x.id); return r && sameLine(route.tags, r.tags); })));
-      if (fitting.length === 1) findings.push({ kind: 'variant', route: route.id, master: fitting[0].id });
-      const others = free.filter((r) => r.id !== route.id && sameLine(r.tags, route.tags));
-      if (!fitting.length && others.length) findings.push({ kind: 'noMaster', routes: others.map((r) => r.id) });
-    }
-    return { findings, masters: own, unloaded: [...unloaded] };
-  }
-
   // --- Other direction ------------------------------------------------------------------
 
   /**
-   * @typedef {{ items: Item[], passes: Pass[], lines: Point[][], road: boolean }} Drive   lines: in driving direction
+   * @typedef {{ items: Item[], passes: Pass[], lines: Point[][], road: Road }} Drive   lines: in driving direction
    * @typedef {'parallel' | 'end' | 'oneway' | 'differs'} Split
    * @typedef {{ kind: Split, own: Run | null, other: Run | null, metres: number, otherMetres: number }} Fork
    */
-
-  const lineLength = (/** @type {Point[]} */ line) => line.reduce((sum, p, i) => sum + (i ? distance(line[i - 1], p) : 0), 0);
 
   /** Metres both routes drive in opposite and in the same direction. @param {Drive} a @param {Drive} b */
   function overlap(a, b) {
@@ -1007,7 +509,7 @@
    * @typedef {{ name: string, members: Member[], index: number, after: string, metres: number, extends: boolean, unsure: boolean, points: Point[] }} NewHalt
    */
 
-  const MODES = ['bus', 'trolleybus', 'coach', 'minibus', 'share_taxi', 'tram', 'light_rail', 'subway', 'train', 'monorail', 'ferry', 'aerialway'];
+  const MODES = ['bus', 'trolleybus', 'coach', 'minibus', 'share_taxi', 'tram', 'light_rail', 'subway', 'train', 'monorail', 'funicular', 'ferry', 'aerialway'];
 
   /** Is this stop or platform in use and meant for this kind of route? @param {Tags} tags @param {string} mode */
   function servesMode(tags, mode) {
@@ -1107,6 +609,8 @@
         result.push({ name: halts[halt].name || name, members, index: members[0].role === 'stop' ? indexes[0] : indexes[indexes.length - 1] + 1, after: '', metres, extends: true, unsure: false, points });
         continue;
       }
+      // At a bus station the other bays are for other routes. Something without a name so close is no stop of its own, either.
+      if (halts.some((h, i) => { const far = between(places[i].points, points); return name ? far < STATION && samePlace(h.name, name) && !!(bayIn(h.name) || bayIn(name)) : far < STATION / 2; })) continue;
       const before = halts.filter((h) => h.at >= 0 && !h.misplaced && h.metres <= metres).pop();
       result.push({ name, members, index: before ? before.indexes[before.indexes.length - 1] + 1 : halts[0]?.indexes[0] ?? 0, after: before?.name ?? '', metres, extends: false, unsure: !platform && !stop.oneway, points });
     }
@@ -1405,37 +909,19 @@
     return result;
   }
 
-  /**
-   * Compares route_ref at the platform with the routes that stop there.
-   * @param {Side} side @param {string[]} refs   Route numbers of the loaded routes with this platform
-   * @param {string[]} maybe   Those of routes that only have its stop position, which may belong to the other direction
-   * @returns {{ value: string, untagged: string[], unknown: string[] } | null}   untagged: not in route_ref; unknown: no loaded route has it
-   */
-  function refFinding(side, refs, maybe = []) {
-    const split = (/** @type {string} */ v) => v.split(/[;,/]/).map((x) => x.trim()).filter(Boolean);
-    // "160(A)" is route 160, "Flixbus 030" route 030; "N 1" and "N1" are the same.
-    const forms = (/** @type {string} */ v) => { const words = v.replace(/\(.*?\)/g, ' ').trim().toUpperCase().split(/\s+/); return [words.join(''), ...(words.length > 1 && /\d{2}/.test(words[words.length - 1]) ? [words[words.length - 1]] : [])]; };
-    const among = (/** @type {string} */ v, /** @type {string[]} */ list) => list.some((w) => forms(w).some((x) => forms(v).includes(x)));
-    const tagged = side.platforms.map((p) => p.tags.route_ref).filter(Boolean);
-    if (!tagged.length) return null;
-    const listed = [...new Set(tagged.flatMap(split))], driven = [...new Set(refs.flatMap(split))], perhaps = maybe.flatMap(split);
-    const untagged = driven.filter((v) => !among(v, listed)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })), unknown = listed.filter((v) => !among(v, driven) && !among(v, perhaps));
-    return untagged.length || unknown.length ? { value: [...new Set(tagged)].join(' / '), untagged, unknown } : null;
-  }
-
   // --- Damage by the current edits -----------------------------------------------------------
 
   /**
-   * @typedef {{ gaps: number, wrong: number, road: boolean, missing: boolean, stops: number, misplaced: number, far: number, tags: number, master: number, turns: null | { bans: number, blind: number }, lacking: number, near: number }} Marked
-   *   stops: halts of the route; far: those away from the way; turns, lacking (stops that seem to be missing), near (hints about stops): only known for the opened route
-   * @typedef {{ key: 'net' | 'reach' | 'way' | 'direction' | 'stops' | 'far' | 'tags' | 'master' | 'turns' | 'lacking' | 'near', state: 'good' | 'bad' | 'warn' | 'open', count: number }} Mark   open = not checked
+   * @typedef {{ gaps: number, wrong: number, road: boolean, missing: boolean, stops: number, misplaced: number, far: number, tags: number, master: number, turns: null | { bans: number, blind: number }, near: number, more?: number }} Marked
+   *   stops: halts of the route; far: those away from the way; turns, near (hints about stops): only known for the opened route
+   * @typedef {{ key: 'net' | 'reach' | 'way' | 'direction' | 'stops' | 'far' | 'tags' | 'master' | 'turns' | 'near' | 'more', state: 'good' | 'bad' | 'warn' | 'open', count: number }} Mark   open = not checked
    */
 
   /**
    * One mark for each kind of check. An incomplete route only gets marks for what is certainly wrong.
    * @param {Marked} m @returns {Mark[]}
    */
-  function marksFor({ gaps, wrong, road, missing, stops, misplaced, far, tags, master, turns, lacking, near }) {
+  function marksFor({ gaps, wrong, road, missing, stops, misplaced, far, tags, master, turns, near, more = 0 }) {
     /** @type {Mark[]} */ const marks = [];
     const add = (/** @type {Mark['key']} */ key, /** @type {number} */ count, /** @type {'bad' | 'warn'} */ worst, known = true) => { marks.push({ key, count, state: count ? worst : known && !missing ? 'good' : 'open' }); };
     add('way', gaps, 'bad');
@@ -1446,13 +932,13 @@
     add('tags', tags, 'warn', !gaps);
     if (master) add('master', master, 'warn');
     if (turns) add('turns', turns.bans, 'bad', !turns.blind);
-    if (lacking) add('lacking', lacking, 'warn');
     if (near) add('near', near, 'warn');
+    if (more) add('more', more, 'warn');
     return missing ? marks.filter((m) => m.count) : marks;
   }
 
-  /** Marks for a route of the older scheme. @param {{ net: Net | null, missing: boolean, far: number, tags: number, master: number, near: number }} m @returns {Mark[]} */
-  function marksForNet({ net, missing, far, tags, master, near }) {
+  /** Marks for a route of the older scheme. @param {{ net: Net | null, missing: boolean, far: number, tags: number, master: number, near: number, more?: number }} m @returns {Mark[]} */
+  function marksForNet({ net, missing, far, tags, master, near, more = 0 }) {
     /** @type {Mark[]} */ const marks = [];
     const add = (/** @type {Mark['key']} */ key, /** @type {number} */ count, /** @type {'bad' | 'warn'} */ worst, known = true) => { marks.push({ key, count, state: count ? worst : known ? 'good' : 'open' }); };
     if (net) {
@@ -1465,6 +951,7 @@
     if (tags || !missing) add('tags', tags, 'warn');
     if (master) add('master', master, 'warn');
     if (near) add('near', near, 'warn');
+    if (more) add('more', more, 'warn');
     return marks;
   }
 
@@ -1483,9 +970,7 @@
   }
 
   if (typeof module !== 'undefined') {
-    module.exports = { passesOf, analyse, suggest, moveTo, placeNew, withWays, withStops, withRoles, roleFor, stopsFirst, haltsOf, sortedHalts, directions, isRoute, isOldScheme, schemeOf, kindOf, analyseNet, suggestNet, marksForNet, isRouteWay, distance,
-      restrictionFor, bansOf, sameStop, similarName, tagFindings, masterFindings, overlap, counterScore, compareDrives, servesMode, platformSide, missingHalts, damageOf,
-      facilityOf, insideOf, shortest, crossesRoad, sidesOf, linksOf, sidewalkAt, sidewalkOfRoad, equipmentOf, areaFinding, overviewOf, refFinding, marksFor };
+    module.exports = { ...rules, suggest, moveTo, placeNew, withWays, withStops, withRoles, sortedHalts, suggestNet, marksForNet, overlap, counterScore, compareDrives, servesMode, platformSide, missingHalts, damageOf, facilityOf, insideOf, shortest, crossesRoad, sidesOf, linksOf, sidewalkAt, sidewalkOfRoad, equipmentOf, areaFinding, overviewOf, marksFor };
     return;
   }
 
@@ -1496,28 +981,31 @@
   const plural = (/** @type {number} */ n, /** @type {string} */ one, /** @type {string} */ many) => `${n} ${n === 1 ? one : many}`;
   const TEXT = {
     de: {
-      title: 'Buslinien', drag: 'Ziehen verschiebt das Fenster', collapse: 'Einklappen', expand: 'Ausklappen', back: 'Zur Übersicht',
+      title: 'Linien', drag: 'Ziehen verschiebt das Fenster', collapse: 'Einklappen', expand: 'Ausklappen', back: 'Zur Übersicht',
       map: 'Linie auf der Karte ein- oder ausblenden', whole: 'Ganze Linie', wholeTip: 'Karte so verschieben, dass die ganze Linie zu sehen ist', select: 'In iD öffnen', selectTip: 'Relation in iD auswählen',
-      atSelection: 'Am gewählten Objekt', changed: 'Von deiner Bearbeitung betroffen', others: 'Weitere im geladenen Bereich', none: 'Keine Linien im geladenen Bereich. Karte näher heranholen oder eine Straße wählen.',
+      atSelection: 'Am gewählten Objekt', changed: 'Von deiner Bearbeitung betroffen', others: 'Weitere im geladenen Bereich', none: 'Keine Linien im geladenen Bereich. Näher heranzoomen, oder eine Straße oder ein Gleis wählen.',
       okSoFar: 'geladener Teil ohne Fehler', gaps: (/** @type {number} */ n) => plural(n, 'Lücke', 'Lücken'), wrong: (/** @type {number} */ n) => `${n}× gegen Einbahn`,
       fresh: 'neu durch deine Bearbeitung', scheme: { new: 'neues Schema (v2)', old: 'altes Schema (v1)', unknown: 'Schema nicht angegeben' },
       schemeTip: { new: 'public_transport:version=2: eine Relation je Richtung und Variante', old: 'Alle Richtungen und Varianten in einer Relation. Geprüft wird das Netz der Wege, nicht ihre Reihenfolge.', unknown: 'public_transport:version fehlt. Geprüft wird wie beim neuen Schema: eine Fahrt je Relation.' },
       trial: 'experimentell', convertOff: 'Umwandeln in Version 2 ist experimentell und ausgeschaltet. Einschalten: Symbol der Erweiterung in der Chrome-Leiste anklicken.', convert: 'In Version 2 umwandeln …', convertTip: 'Öffnet ein großes Fenster mit einem Entwurf: eine Relation je Richtung. Geändert wird erst beim Übernehmen.',
       fGap: (/** @type {string} */ a, /** @type {string} */ b) => `Lücke im Fahrweg zwischen „${a}“ und „${b}“.`, fWrong: (/** @type {string} */ a) => `„${a}“ wird gegen die Einbahnrichtung befahren.`, fOrder: (/** @type {string} */ a) => `Haltestelle „${a}“ steht nicht in Fahrtreihenfolge.`, fFar: (/** @type {string} */ a) => `Haltestelle „${a}“ liegt weit weg vom Fahrweg.`,
-      netWhy: 'Altes Schema: Alle Richtungen und Varianten stehen in einer Relation. Geprüft wird deshalb, ob die Wege zusammenhängen und in beide Richtungen erreichbar sind, nicht ihre Reihenfolge.', allWays: 'Alle Wege, Reihenfolge ohne Bedeutung',
+      netWhy: 'Alle Richtungen stehen in einer Relation. Geprüft wird, ob die Wege zusammenhängen und in beide Richtungen erreichbar sind.', allWays: 'Alle Wege, Reihenfolge ohne Bedeutung',
       problem: { apart: (/** @type {number} */ n, /** @type {string} */ what) => `${plural(n, 'Weg hängt', 'Wege hängen')} nicht mit dem Rest der Linie zusammen (${what}).`, noWayIn: (/** @type {number} */ n, /** @type {string} */ what) => `Kein Hinweg über die Wege der Linie: ${plural(n, 'Weg', 'Wege')} (${what}).`, noWayOut: (/** @type {number} */ n, /** @type {string} */ what) => `Kein Weg zurück über die Wege der Linie: ${plural(n, 'Weg', 'Wege')} (${what}).` },
       problemWhy: 'Vielleicht fehlt die Gegenfahrbahn oder ein Stück der Schleife, oder der Weg gehört nicht zur Linie. Beginnt oder endet die Linie hier in einer Einbahnstraße, ist es richtig so.',
       missing: (/** @type {number} */ n, /** @type {number} */ all) => `Nicht vollständig geladen: ${n} von ${all} Mitgliedern fehlen`,
       missingWhy: 'iD lädt nur den Kartenausschnitt. Erst mit allen Mitgliedern lassen sich Lücken sicher erkennen und Wege verschieben.',
-      load: 'Jetzt nachladen', loadShort: 'Nachladen', loadAll: (/** @type {number} */ n) => `Alle ${n} unvollständigen Linien nachladen`, batchAsk: (/** @type {number} */ n) => `${n} Linien auf einmal nachladen?`, batchWhy: 'Jede Linie ist eine eigene Anfrage an den OSM-Server. Das kann dauern und iD langsamer machen.', batchGo: 'Alle laden', batchStop: 'Anhalten',
-      mark: { net: 'Zusammenhang', reach: 'Hin- und Rückweg', way: 'Fahrweg', direction: 'Richtung', stops: 'Haltestellenfolge', far: '', tags: 'Tags', master: '', turns: 'Abbiegen', lacking: '', near: '' },
-      markBad: { net: (/** @type {number} */ n) => plural(n, 'Stück ohne Verbindung', 'Stücke ohne Verbindung'), reach: (/** @type {number} */ n) => plural(n, 'Stelle ohne Hin- oder Rückweg', 'Stellen ohne Hin- oder Rückweg'), way: (/** @type {number} */ n) => plural(n, 'Lücke im Fahrweg', 'Lücken im Fahrweg'), direction: (/** @type {number} */ n) => `${n}× gegen Einbahn`, stops: (/** @type {number} */ n) => plural(n, 'Haltestelle in falscher Reihenfolge', 'Haltestellen in falscher Reihenfolge'), far: (/** @type {number} */ n) => plural(n, 'Haltestelle abseits des Fahrwegs', 'Haltestellen abseits des Fahrwegs'), tags: (/** @type {number} */ n) => plural(n, 'Hinweis zu Tags', 'Hinweise zu Tags'), master: (/** @type {number} */ n) => plural(n, 'Hinweis zur Master-Relation', 'Hinweise zur Master-Relation'), turns: (/** @type {number} */ n) => plural(n, 'Abbiegeverbot missachtet', 'Abbiegeverbote missachtet'), lacking: (/** @type {number} */ n) => plural(n, 'Haltestelle fehlt vielleicht', 'Haltestellen fehlen vielleicht'), near: (/** @type {number} */ n) => plural(n, 'Hinweis zu Haltestellen', 'Hinweise zu Haltestellen') },
-      markTip: { net: 'Hängen alle Wege der Linie zusammen?', reach: 'Ist jeder Weg über die Wege der Linie erreichbar, und führt einer zurück?', way: 'Hängen die Wege in dieser Reihenfolge lückenlos zusammen?', direction: 'Fährt die Linie irgendwo gegen eine Einbahnstraße?', stops: 'Stehen die Haltestellen in Fahrtreihenfolge?', far: 'Liegen die Haltestellen nah am Fahrweg?', tags: 'Tags der Linie', master: 'Passt die Master-Relation zur Linie?', turns: 'Verstößt der Fahrweg gegen Abbiegeverbote?', lacking: 'Haltestellen am Fahrweg, die nicht in der Linie stehen', near: 'Widersprüche, stop_area, route_ref' },
-      markOpen: (/** @type {boolean} */ rail) => (rail ? 'Nicht geprüft: Bei Schienen prüft die Erweiterung keine Fahrtrichtung.' : 'Nicht oder nicht ganz geprüft. Der Reiter „Prüfung“ nennt den Grund.'), cancel: 'Abbrechen',
+      load: 'Jetzt nachladen', loadShort: 'Nachladen', loadAll: (/** @type {number} */ n) => `Alle ${n} laden`, loadAllTip: (/** @type {number} */ n) => `${n} unvollständige Linien nachladen`, loadedPart: (/** @type {number} */ n, /** @type {number} */ all) => `${n} von ${all} geladen`, withErrors: (/** @type {number} */ n) => plural(n, 'Linie mit Fehlern', 'Linien mit Fehlern'), allFine: 'Keine Fehler gefunden', search: 'Nummer, Ziel oder Betreiber suchen', route: 'Linie',
+      kinds: { bus: 'Bus', tram: 'Tram', subway: 'U-Bahn', train: 'Zug', monorail: 'Schwebebahn', funicular: 'Standseilbahn', ferry: 'Fähre' },
+      modes: { bus: 'Bus', trolleybus: 'Oberleitungsbus', coach: 'Reisebus', minibus: 'Kleinbus', share_taxi: 'Sammeltaxi', tram: 'Straßenbahn', light_rail: 'Stadtbahn', subway: 'U-Bahn', train: 'Zug', monorail: 'Schwebebahn', funicular: 'Standseilbahn', ferry: 'Fähre' },
+      schemeShort: { new: 'v2', old: 'v1', unknown: 'v?' }, stopHints: (/** @type {string} */ name, /** @type {number} */ n) => `${name}: ${plural(n, 'Hinweis', 'Hinweise')}`, unchecked: (/** @type {number} */ n) => `Nicht geprüft: ${plural(n, 'Punkt', 'Punkte')}`, batchAsk: (/** @type {number} */ n) => `${n} Linien auf einmal nachladen?`, batchWhy: 'Jede Linie ist eine eigene Anfrage an den OSM-Server. Das kann dauern und iD langsamer machen.', batchGo: 'Alle laden', batchStop: 'Anhalten',
+      mark: { net: 'Zusammenhang', reach: 'Hin- und Rückweg', way: 'Fahrweg', direction: 'Richtung', stops: 'Haltestellenfolge', far: '', tags: 'Tags', master: '', turns: 'Abbiegen', near: '', more: '' },
+      markBad: { net: (/** @type {number} */ n) => plural(n, 'Stück ohne Verbindung', 'Stücke ohne Verbindung'), reach: (/** @type {number} */ n) => plural(n, 'Stelle ohne Hin- oder Rückweg', 'Stellen ohne Hin- oder Rückweg'), way: (/** @type {number} */ n) => plural(n, 'Lücke im Fahrweg', 'Lücken im Fahrweg'), direction: (/** @type {number} */ n) => `${n}× gegen Einbahn`, stops: (/** @type {number} */ n) => plural(n, 'Haltestelle in falscher Reihenfolge', 'Haltestellen in falscher Reihenfolge'), far: (/** @type {number} */ n) => plural(n, 'Haltestelle abseits des Fahrwegs', 'Haltestellen abseits des Fahrwegs'), tags: (/** @type {number} */ n) => plural(n, 'Hinweis zu Tags', 'Hinweise zu Tags'), master: (/** @type {number} */ n) => plural(n, 'Hinweis zur Master-Relation', 'Hinweise zur Master-Relation'), turns: (/** @type {number} */ n) => plural(n, 'Abbiegeverbot missachtet', 'Abbiegeverbote missachtet'), near: (/** @type {number} */ n) => plural(n, 'Hinweis zu Haltestellen', 'Hinweise zu Haltestellen'), more: (/** @type {number} */ n) => plural(n, 'weiterer Hinweis', 'weitere Hinweise') },
+      markTip: { net: 'Hängen alle Wege der Linie zusammen?', reach: 'Ist jeder Weg über die Wege der Linie erreichbar, und führt einer zurück?', way: 'Hängen die Wege in dieser Reihenfolge lückenlos zusammen?', direction: 'Fährt die Linie irgendwo gegen eine Einbahnstraße?', stops: 'Stehen die Haltestellen in Fahrtreihenfolge?', far: 'Liegen die Haltestellen nah am Fahrweg?', tags: 'Tags der Linie', master: 'Passt die Master-Relation zur Linie?', turns: 'Verstößt der Fahrweg gegen Abbiegeverbote?', near: 'Widersprüche, stop_area, route_ref', more: 'Straßen und Gleise, Rollen, Anfang und Ende, Angaben der Linie' },
+      markOpen: (/** @type {boolean} */ rail) => (rail ? 'Auf Schienen und Wasser gibt es keine Einbahnstraßen. Steht am Gleis einer Stadtbahn eine Richtung, meldet das der Reiter „Prüfung“.' : 'Nicht oder nicht ganz geprüft. Der Reiter „Prüfung“ nennt den Grund.'), cancel: 'Abbrechen',
       batchRuns: (/** @type {number} */ done, /** @type {number} */ n) => `${done} von ${n} Linien nachgeladen …`, batchLeft: (/** @type {number} */ n) => `${n} Linien wurden nicht nachgeladen. Bitte später noch einmal versuchen.`, loading: 'wird geladen …', loadFailed: 'Nachladen fehlgeschlagen. Bitte noch einmal versuchen.',
       ways: 'Fahrweg', halts: 'Haltestellen', waysCount: (/** @type {number} */ n) => plural(n, 'Weg', 'Wege'), start: 'Anfang bis zur ersten Haltestelle', unnamed: 'ohne Namen', notLoaded: 'nicht geladen',
       gap: 'Lücke', apart: (/** @type {number} */ m) => `${m} m Abstand`, midway: 'Die Wege berühren sich nur mittendrin: Weg dort teilen.', pickAbove: (/** @type {number} */ n) => `↑ Block wählen (${n})`, pickBelow: (/** @type {number} */ n) => `↓ Block wählen (${n})`, here: 'Auswahl hier einfügen',
-      against: 'gegen die Einbahnrichtung', oneway: 'Einbahnstraße', next: 'Nächster Fehler ↓',
+      against: 'gegen die Einbahnrichtung', oneway: 'Einbahnstraße', next: 'Nächster Fehler',
       picked: (/** @type {number} */ n) => `${plural(n, 'Weg', 'Wege')} gewählt: an die richtige Stelle ziehen`, best: 'An beste Stelle', bestNone: 'Keine bessere Stelle gefunden.', remove: 'Aus Linie nehmen', clear: 'Abwählen', show: 'Zeigen', apply: 'Übernehmen', applyAll: (/** @type {number} */ n) => `Alle ${n} übernehmen`,
       hint: 'Klick wählt (⇧ Bereich, ⌘/Strg einzeln), Ziehen verschiebt.', pole: 'Mast',
       suggestion: 'Vorschlag', sMove: (/** @type {number} */ n, /** @type {string} */ what, /** @type {string} */ where) => `${plural(n, 'Weg', 'Wege')} (${what}) umsetzen: ${where}`,
@@ -1526,35 +1014,37 @@
       sRemove: (/** @type {number} */ n, /** @type {string} */ what) => `${plural(n, 'Weg passt', 'Wege passen')} nirgends (${what}): aus der Linie nehmen`,
       behind: (/** @type {string} */ way) => `hinter „${way}“`, atStart: 'an den Anfang', near: (/** @type {string} */ halt) => `, nach Halt „${halt}“`,
       then: (/** @type {string} */ state) => `Danach: ${state}`, clean: 'alles in Ordnung', unique: 'eindeutig', check: 'bitte auf der Karte prüfen',
-      noIdea: 'Kein automatischer Vorschlag. Weg in der Liste an die richtige Stelle ziehen, oder fehlendes Straßenstück in iD wählen und einfügen.',
-      noRole: (/** @type {number} */ n) => `${n}× Haltestelle ohne Rolle`, nRoles: (/** @type {string} */ ref) => `Linie ${ref}: Rollen der Haltestellen ergänzt`,
+      noIdea: 'Kein automatischer Vorschlag. Weg in der Liste an seine Stelle ziehen, oder das fehlende Stück in iD wählen und einfügen.',
+      noRole: (/** @type {number} */ n) => `${n}× Haltestelle ohne Rolle`, nRoles: (/** @type {string} */ ref) => `Linie ${ref}: Rollen der Haltestellen gesetzt`,
       roleless: (/** @type {number} */ n, /** @type {string} */ names) => `${plural(n, 'Haltestelle hat', 'Haltestellen haben')} keine Rolle und ${n === 1 ? 'steht' : 'stehen'} zwischen den Wegen (${names}). Rolle setzen und bei der Haltestelle einsortieren.`,
       stopsFirst: 'Haltestellen stehen zwischen den Wegen. Üblich ist: erst alle Haltestellen, dann die Wege.', sortHalts: (/** @type {number} */ n) => `${plural(n, 'Haltestelle steht', 'Haltestellen stehen')} nicht in Fahrtreihenfolge.`, haltsAfter: 'Die Reihenfolge der Haltestellen wird geprüft, sobald der Fahrweg keine Lücken mehr hat.',
       listed: (/** @type {number} */ n) => `in der Liste an Stelle ${n}`, far: 'weit weg vom Fahrweg', stop: 'Halteposition', platform: 'Steig',
       insert: (/** @type {string} */ name) => `Gewählten Weg „${name}“ in die Linie einfügen`, fits: 'passt: keine Fehler', left: (/** @type {string} */ state) => `danach: ${state}`,
-      undo: '↶ Rückgängig', manual: 'Noch nicht hochgeladen. Speichern wie immer über iD.', saving: 'iD speichert gerade: Änderungen erst nach Abbrechen des Speicherns möglich.', modal: 'Bitte zuerst die offene Frage von iD beantworten.', stale: 'Die Linie hat sich inzwischen geändert. Bitte noch einmal.',
+      undo: 'Rückgängig', manual: 'Noch nicht hochgeladen.', saving: 'iD speichert gerade: Änderungen erst nach Abbrechen des Speicherns möglich.', modal: 'Bitte zuerst die offene Frage von iD beantworten.', stale: 'Die Linie hat sich inzwischen geändert. Bitte noch einmal.',
       beforeSave: (/** @type {number} */ n) => `Vor dem Hochladen prüfen: ${plural(n, 'Linie hat', 'Linien haben')} durch deine Bearbeitung neue Fehler.`,
       checks: 'Prüfung', compare: 'Gegenrichtung', hintChecks: 'Hinweise vor dem Übernehmen auf der Karte prüfen.', hintCompare: 'Klick zeigt den Abschnitt auf der Karte.',
       harmed: (/** @type {number} */ n) => `Durch deine Bearbeitung ${n === 1 ? 'ist eine Linie' : `sind ${n} Linien`} beschädigt:`, dismiss: 'Hinweis ausblenden', lostStart: 'Weg am Anfang gelöscht', lostEnd: 'Weg am Ende gelöscht',
-      lostWhy: 'Am Anfang oder Ende der Linie wurde ein Weg gelöscht. Das hinterlässt keine Lücke, aber die Linie ist jetzt kürzer. Ersatz in iD wählen und einfügen, oder rückgängig machen.',
+      lostWhy: 'Am Anfang oder Ende wurde ein Weg gelöscht, die Linie ist jetzt kürzer. Ersatz in iD wählen und einfügen, oder rückgängig machen.',
+      turnWays: 'Wege umdrehen', nWayRoles: (/** @type {string} */ ref) => `Linie ${ref}: Rollen der Wege geleert`, ruleTip: 'Regel im Wiki nachlesen', justInfo: 'Nur zur Kenntnis.', joinHalts: (/** @type {number} */ n) => `${plural(n, 'Halteposition oder Steig steht', 'Haltepositionen oder Steige stehen')} nicht bei ${n === 1 ? 'der' : 'ihrer'} Haltestelle.`,
       noFindings: 'Keine Hinweise.', notChecked: 'Nicht geprüft', please: 'bitte prüfen',
       banNo: (/** @type {string} */ from, /** @type {string} */ to, /** @type {string} */ turn) => `Verboten: von „${from}“ nach „${to}“ (${turn}).`, banOnly: (/** @type {string} */ from, /** @type {string} */ to, /** @type {string} */ turn) => `Vorgeschrieben ist nach „${from}“: ${turn}. Die Linie fährt nach „${to}“.`,
       turn: { left_turn: 'links abbiegen', right_turn: 'rechts abbiegen', straight_on: 'geradeaus', u_turn: 'wenden', entry: 'Einfahrt verboten', exit: 'Ausfahrt verboten' },
-      banTimed: 'Gilt nur zeitweise oder unter einer Bedingung.', banWhy: 'Darf der Bus hier fahren, fehlt am Verbot vielleicht except=psv.', openBan: 'Verbot in iD öffnen',
+      banTimed: 'Gilt nur zeitweise oder unter einer Bedingung.', banWhy: 'Darf die Linie hier fahren, fehlt am Verbot vielleicht except=psv.', openBan: 'Verbot in iD öffnen',
       noFrom: 'Start (from) fehlt.', noTo: 'Ziel (to) fehlt.', noVersion: 'Aufbau nach neuem Schema, aber public_transport:version=2 fehlt.', setTag: (/** @type {string} */ tag) => `Setzen: ${tag}`,
       fromDiffers: (/** @type {string} */ v, /** @type {string} */ h) => `Start (from) ist „${v}“, die erste Haltestelle heißt „${h}“. Das kann Absicht sein.`, toDiffers: (/** @type {string} */ v, /** @type {string} */ h) => `Ziel (to) ist „${v}“, die letzte Haltestelle heißt „${h}“. Das kann Absicht sein.`,
       swapped: (/** @type {string} */ v, /** @type {string} */ h) => `Start und Ziel sind wohl vertauscht: eingetragen ist ${v}, gefahren wird ${h}.`,
       mTag: (/** @type {string} */ key, /** @type {string} */ own, /** @type {string} */ value, /** @type {string} */ name) => `${key} weicht ab: „${own}“ bei ${name}, „${value}“ im Master.`, mSet: 'Wert des Masters übernehmen', mNoRef: 'Der Master hat keine Liniennummer (ref).', mThis: 'dieser Linie',
       mVariant: (/** @type {string} */ name) => `Variante fehlt im Master: ${name}`, mSelf: (/** @type {string} */ name) => `Diese Linie fehlt im Master „${name}“.`, mAdd: 'In den Master aufnehmen', mOneWay: 'Der Master enthält nur diese eine Richtung.',
       mNone: (/** @type {number} */ n) => `Kein Master geladen, obwohl es ${plural(n, 'weitere Variante', 'weitere Varianten')} dieser Linie gibt.`, openMaster: 'Master in iD öffnen', openLine: 'Linie öffnen',
-      hNew: (/** @type {string} */ name) => `Haltestelle am Weg fehlt in der Linie: ${name}`, hPart: (/** @type {string} */ what, /** @type {string} */ name) => `${what} fehlt bei „${name}“`, hWhere: (/** @type {string} */ what, /** @type {string} */ after) => `${what}, ${after ? `nach „${after}“` : 'an den Anfang'}. Nicht jede Linie hält überall.`, hSide: 'Fahrtrichtung unklar.',
-      uTurns: (/** @type {number} */ n, /** @type {number} */ all) => `Abbiegeverbote an ${n} von ${all} Übergängen: Die Karte ist dort nicht geladen.`, uHalts: 'Fehlende Haltestellen, wo die Karte nicht geladen ist.', uSide: 'Fehlende Haltestellen: Die Straßenseite ist nicht erkennbar.', uGaps: 'Fehlende Haltestellen sowie erste und letzte Haltestelle: Der Fahrweg hat Lücken.',
+      hSide: 'Fahrtrichtung unklar.', offers: (/** @type {number} */ n) => `${plural(n, 'Vorschlag', 'Vorschläge')}: Haltestellen am Weg`, offersWhy: 'Kein Fehler. Sie liegen an der Strecke, stehen aber nicht in der Linie. Meist halten dort andere Linien.',
+      offerAfter: (/** @type {string} */ name) => `käme nach „${name}“`, offerFirst: 'käme an den Anfang', offerPart: (/** @type {string} */ what) => `${what} zu einer Haltestelle der Linie`, offerBays: (/** @type {number} */ n) => `${n} Steige`, offerAdd: (/** @type {string} */ name) => `„${name}“ in die Linie aufnehmen`,
+      uTurns: (/** @type {number} */ n, /** @type {number} */ all) => `Abbiegeverbote an ${n} von ${all} Übergängen: Die Karte ist dort nicht geladen.`, uHalts: 'Vorschläge für Haltestellen, wo die Karte nicht geladen ist.', uSide: 'Vorschläge für Haltestellen: Es ist nicht erkennbar, auf welcher Seite man einsteigt.', uGaps: 'Vorschläge für Haltestellen sowie erste und letzte Haltestelle: Der Fahrweg hat Lücken.',
       uMissing: 'Haltestellen, Aufbau und nicht geladene Wege: Die Linie ist nicht vollständig geladen.', uOrder: 'Erste und letzte Haltestelle: Die Haltestellen stehen nicht in Fahrtreihenfolge.', uNames: 'Erste oder letzte Haltestelle hat keinen Namen.', uOld: 'Reihenfolge, Abbiegeverbote und fehlende Haltestellen: Im alten Schema stehen alle Richtungen in einer Relation.', uDirected: 'Hin- und Rückweg: Die Wege ergeben kein Netz, das in beide Richtungen befahrbar ist. Vielleicht enthält die Relation nur eine Richtung.', cOld: 'Altes Schema: Beide Richtungen stehen in dieser einen Relation, es gibt nichts zu vergleichen.',
       uVariants: (/** @type {number} */ n) => `${plural(n, 'Variante', 'Varianten')} des Masters: nicht geladen.`, loadVariants: 'Varianten nachladen', loadMap: (/** @type {number} */ n) => `Umgebung nachladen (${plural(n, 'Kachel', 'Kacheln')})`, loadingMap: (/** @type {number} */ n) => `Umgebung wird geladen, noch ${n} …`, zoomIn: 'Bitte zuerst die Karte näher heranholen, sonst lädt iD nichts.', loadMapTip: 'Lädt die Karte entlang der Linie: Abbiegeverbote und Haltestellen daneben',
       cNone: 'Keine Gegenrichtung im geladenen Bereich gefunden.', cPartial: 'Verglichen wird erst, wenn beide Richtungen vollständig geladen sind.', cOther: 'Andere Variante', cShared: (/** @type {number} */ n) => `${n} % des Wegs gemeinsam`, cNormal: (/** @type {number} */ n) => `Übliche Abweichungen (${n})`, cClean: 'Keine auffälligen Abweichungen.', cSame: 'Beide Richtungen nutzen dieselben Wege.',
       cHere: 'Hin', cThere: 'Rück', cOnlyHere: 'Halte nur hin', cOnlyThere: 'Halte nur zurück', fork: { parallel: 'getrennte Fahrbahnen', end: 'Wendeschleife', oneway: 'Einbahnstraße', differs: 'anderer Weg' },
       nTags: (/** @type {string} */ ref) => `Linie ${ref}: Tags geändert`, nMaster: (/** @type {string} */ ref) => `Master ${ref}: Variante aufgenommen`, nNewHalt: (/** @type {string} */ ref) => `Linie ${ref}: Haltestelle ergänzt`,
-      siteHint: 'Klick auf eine Haltestelle zeigt, was dazugehört. Ziehen ändert die Reihenfolge.', siteOther: 'Gewählte Haltestelle', siteMany: 'Das Objekt gehört zu mehreren Steigen.', bay: 'Steig', bayShared: 'an einer Fläche mit mehreren Steigen',
+      siteHint: 'Klick zeigt, was dazugehört. Ziehen ändert die Reihenfolge.', siteOther: 'Gewählte Haltestelle', siteMany: 'Das Objekt gehört zu mehreren Steigen.', bay: 'Steig', bayShared: 'an einer Fläche mit mehreren Steigen',
       gFound: 'Vorhanden', gDenied: 'Laut Steig nicht vorhanden', gMissing: 'Nicht gefunden', gUnchecked: 'Nicht geprüft', gUntagged: 'Nicht eingetragen',
       things: { stop: 'Halteposition', waiting: 'Wartefläche', shelter: 'Häuschen', bench: 'Bank', bin: 'Mülleimer', lit: 'Beleuchtung', tactile_paving: 'Leitstreifen', wheelchair: 'Rollstuhl', board: 'Abfahrtstafel', tickets: 'Fahrkartenautomat', other: 'Weiteres', stop_area: 'stop_area', sidewalk: 'Gehsteig' },
       how: { tag: 'am Steig eingetragen', area: 'gleiche stop_area', ref: 'gleiche Steigkennung (local_ref)', whole: 'gehört zur ganzen Haltestelle', route: 'steht in einer Linie beim Steig', name: 'in der Nähe, gleicher Name', near: 'in der Nähe', unclear: 'mehrere Steige möglich', shelter: 'am Häuschen eingetragen', platform: 'Steig als Linie oder Fläche', road: 'Gehsteig laut Straße', relation: 'Relation vorhanden' },
@@ -1569,28 +1059,31 @@
       nMoved: (/** @type {string} */ ref, /** @type {number} */ n) => `Linie ${ref}: ${plural(n, 'Weg', 'Wege')} verschoben`, notApplied: 'Die Umwandlung ist nicht so angekommen wie entworfen und wurde zurückgenommen.', nSplit: 'Wege für die Linie geteilt', nWays: (/** @type {string} */ ref) => `Linie ${ref}: Fahrweg ergänzt`, nRemoved: (/** @type {string} */ ref) => `Linie ${ref}: Weg entfernt`, nHalts: (/** @type {string} */ ref) => `Linie ${ref}: Haltestellen geordnet`,
     },
     en: {
-      title: 'Bus routes', drag: 'Drag to move the window', collapse: 'Collapse', expand: 'Expand', back: 'Back to the list',
+      title: 'Transit routes', drag: 'Drag to move the window', collapse: 'Collapse', expand: 'Expand', back: 'Back to the list',
       map: 'Show or hide the route on the map', whole: 'Whole route', wholeTip: 'Move the map to show the whole route', select: 'Open in iD', selectTip: 'Select the relation in iD',
-      atSelection: 'At the selected feature', changed: 'Affected by your edits', others: 'Others in the loaded area', none: 'No routes in the loaded area. Zoom in or select a road.',
+      atSelection: 'At the selected feature', changed: 'Affected by your edits', others: 'Others in the loaded area', none: 'No routes in the loaded area. Zoom in, or select a road or track.',
       okSoFar: 'no errors in the loaded part', gaps: (/** @type {number} */ n) => plural(n, 'gap', 'gaps'), wrong: (/** @type {number} */ n) => `${n}× against oneway`,
       fresh: 'new, caused by your edits', scheme: { new: 'new scheme (v2)', old: 'old scheme (v1)', unknown: 'scheme not given' },
       schemeTip: { new: 'public_transport:version=2: one relation for each direction and variant', old: 'All directions and variants in one relation. The network of ways is checked, not their order.', unknown: 'public_transport:version is missing. Checked like the new scheme: one drive for each relation.' },
       trial: 'experimental', convertOff: 'Converting to version 2 is experimental and switched off. To switch it on, click the icon of the extension in the Chrome toolbar.', convert: 'Convert to version 2 …', convertTip: 'Opens a large window with a draft: one relation for each direction. Nothing changes until you apply it.',
       fGap: (/** @type {string} */ a, /** @type {string} */ b) => `Gap in the ways between “${a}” and “${b}”.`, fWrong: (/** @type {string} */ a) => `“${a}” is driven against the oneway.`, fOrder: (/** @type {string} */ a) => `Stop “${a}” is out of order.`, fFar: (/** @type {string} */ a) => `Stop “${a}” is far away from the ways.`,
-      netWhy: 'Old scheme: all directions and variants are in one relation. So the check is whether the ways hang together and can be reached both ways, not their order.', allWays: 'All ways, in no particular order',
+      netWhy: 'All directions are in one relation. Checked is whether the ways hang together and can be reached both ways.', allWays: 'All ways, in no particular order',
       problem: { apart: (/** @type {number} */ n, /** @type {string} */ what) => `${plural(n, 'way is', 'ways are')} not connected to the rest of the route (${what}).`, noWayIn: (/** @type {number} */ n, /** @type {string} */ what) => `No way in along the ways of the route: ${plural(n, 'way', 'ways')} (${what}).`, noWayOut: (/** @type {number} */ n, /** @type {string} */ what) => `No way back along the ways of the route: ${plural(n, 'way', 'ways')} (${what}).` },
       problemWhy: 'The opposite carriageway or part of a loop may be missing, or the way is not part of the route. If the line starts or ends here in a oneway street, it is right as it is.',
       missing: (/** @type {number} */ n, /** @type {number} */ all) => `Not fully loaded: ${n} of ${all} members are missing`,
       missingWhy: 'iD only loads the visible area. Gaps can be found reliably, and ways moved, once all members are there.',
-      load: 'Load now', loadShort: 'Load', loadAll: (/** @type {number} */ n) => `Load all ${n} incomplete routes`, batchAsk: (/** @type {number} */ n) => `Load ${n} routes at once?`, batchWhy: 'Each route is a request of its own to the OSM server. This may take a while and slow iD down.', batchGo: 'Load all', batchStop: 'Stop',
-      mark: { net: 'Connected', reach: 'Ways in and out', way: 'Ways', direction: 'Direction', stops: 'Stop order', far: '', tags: 'Tags', master: '', turns: 'Turns', lacking: '', near: '' },
-      markBad: { net: (/** @type {number} */ n) => plural(n, 'piece not connected', 'pieces not connected'), reach: (/** @type {number} */ n) => plural(n, 'place without a way in or out', 'places without a way in or out'), way: (/** @type {number} */ n) => plural(n, 'gap in the ways', 'gaps in the ways'), direction: (/** @type {number} */ n) => `${n}× against oneway`, stops: (/** @type {number} */ n) => plural(n, 'stop out of order', 'stops out of order'), far: (/** @type {number} */ n) => plural(n, 'stop away from the route', 'stops away from the route'), tags: (/** @type {number} */ n) => plural(n, 'hint on tags', 'hints on tags'), master: (/** @type {number} */ n) => plural(n, 'hint on the route_master', 'hints on the route_master'), turns: (/** @type {number} */ n) => plural(n, 'turn restriction broken', 'turn restrictions broken'), lacking: (/** @type {number} */ n) => plural(n, 'stop may be missing', 'stops may be missing'), near: (/** @type {number} */ n) => plural(n, 'hint on stops', 'hints on stops') },
-      markTip: { net: 'Do all ways of the route hang together?', reach: 'Can each way be reached and left again along the ways of the route?', way: 'Do the ways connect in this order, without gaps?', direction: 'Does the route run against a oneway street?', stops: 'Are the stops in driving order?', far: 'Are the stops close to the route?', tags: 'Tags of the route', master: 'Does the route_master fit the route?', turns: 'Does the route break a turn restriction?', lacking: 'Stops along the route that are not in it', near: 'Contradictions, stop_area, route_ref' },
-      markOpen: (/** @type {boolean} */ rail) => (rail ? 'Not checked: the extension does not check the direction on rails.' : 'Not checked, or not completely. The tab “Checks” says why.'), cancel: 'Cancel',
+      load: 'Load now', loadShort: 'Load', loadAll: (/** @type {number} */ n) => `Load all ${n}`, loadAllTip: (/** @type {number} */ n) => `Load ${n} incomplete routes`, loadedPart: (/** @type {number} */ n, /** @type {number} */ all) => `${n} of ${all} loaded`, withErrors: (/** @type {number} */ n) => plural(n, 'route with errors', 'routes with errors'), allFine: 'No errors found', search: 'Search number, destination or operator', route: 'Route',
+      kinds: { bus: 'Bus', tram: 'Tram', subway: 'Subway', train: 'Train', monorail: 'Monorail', funicular: 'Funicular', ferry: 'Ferry' },
+      modes: { bus: 'Bus', trolleybus: 'Trolleybus', coach: 'Coach', minibus: 'Minibus', share_taxi: 'Share taxi', tram: 'Tram', light_rail: 'Light rail', subway: 'Subway', train: 'Train', monorail: 'Monorail', funicular: 'Funicular', ferry: 'Ferry' },
+      schemeShort: { new: 'v2', old: 'v1', unknown: 'v?' }, stopHints: (/** @type {string} */ name, /** @type {number} */ n) => `${name}: ${plural(n, 'hint', 'hints')}`, unchecked: (/** @type {number} */ n) => `Not checked: ${plural(n, 'point', 'points')}`, batchAsk: (/** @type {number} */ n) => `Load ${n} routes at once?`, batchWhy: 'Each route is a request of its own to the OSM server. This may take a while and slow iD down.', batchGo: 'Load all', batchStop: 'Stop',
+      mark: { net: 'Connected', reach: 'Ways in and out', way: 'Ways', direction: 'Direction', stops: 'Stop order', far: '', tags: 'Tags', master: '', turns: 'Turns', near: '', more: '' },
+      markBad: { net: (/** @type {number} */ n) => plural(n, 'piece not connected', 'pieces not connected'), reach: (/** @type {number} */ n) => plural(n, 'place without a way in or out', 'places without a way in or out'), way: (/** @type {number} */ n) => plural(n, 'gap in the ways', 'gaps in the ways'), direction: (/** @type {number} */ n) => `${n}× against oneway`, stops: (/** @type {number} */ n) => plural(n, 'stop out of order', 'stops out of order'), far: (/** @type {number} */ n) => plural(n, 'stop away from the route', 'stops away from the route'), tags: (/** @type {number} */ n) => plural(n, 'hint on tags', 'hints on tags'), master: (/** @type {number} */ n) => plural(n, 'hint on the route_master', 'hints on the route_master'), turns: (/** @type {number} */ n) => plural(n, 'turn restriction broken', 'turn restrictions broken'), near: (/** @type {number} */ n) => plural(n, 'hint on stops', 'hints on stops'), more: (/** @type {number} */ n) => plural(n, 'more hint', 'more hints') },
+      markTip: { net: 'Do all ways of the route hang together?', reach: 'Can each way be reached and left again along the ways of the route?', way: 'Do the ways connect in this order, without gaps?', direction: 'Does the route run against a oneway street?', stops: 'Are the stops in driving order?', far: 'Are the stops close to the route?', tags: 'Tags of the route', master: 'Does the route_master fit the route?', turns: 'Does the route break a turn restriction?', near: 'Contradictions, stop_area, route_ref', more: 'Roads and tracks, roles, start and end, tags of the route' },
+      markOpen: (/** @type {boolean} */ rail) => (rail ? 'There are no oneway streets on rails and water. If a track of a city railway has a direction, the tab “Checks” tells.' : 'Not checked, or not completely. The tab “Checks” says why.'), cancel: 'Cancel',
       batchRuns: (/** @type {number} */ done, /** @type {number} */ n) => `${done} of ${n} routes loaded …`, batchLeft: (/** @type {number} */ n) => `${n} routes were not loaded. Please try again later.`, loading: 'loading …', loadFailed: 'Loading failed. Please try again.',
       ways: 'Ways', halts: 'Stops', waysCount: (/** @type {number} */ n) => plural(n, 'way', 'ways'), start: 'Start to the first stop', unnamed: 'unnamed', notLoaded: 'not loaded',
       gap: 'Gap', apart: (/** @type {number} */ m) => `${m} m apart`, midway: 'The ways only touch midway: split the way there.', pickAbove: (/** @type {number} */ n) => `↑ Select block (${n})`, pickBelow: (/** @type {number} */ n) => `↓ Select block (${n})`, here: 'Insert selection here',
-      against: 'against the oneway direction', oneway: 'oneway', next: 'Next error ↓',
+      against: 'against the oneway direction', oneway: 'oneway', next: 'Next error',
       picked: (/** @type {number} */ n) => `${plural(n, 'way', 'ways')} selected: drag to the right place`, best: 'To the best place', bestNone: 'No better place found.', remove: 'Remove from route', clear: 'Deselect', show: 'Show', apply: 'Apply', applyAll: (/** @type {number} */ n) => `Apply all ${n}`,
       hint: 'Click selects (⇧ range, ⌘/Ctrl single), dragging moves.', pole: 'pole',
       suggestion: 'Suggestion', sMove: (/** @type {number} */ n, /** @type {string} */ what, /** @type {string} */ where) => `Move ${plural(n, 'way', 'ways')} (${what}) ${where}`,
@@ -1599,35 +1092,37 @@
       sRemove: (/** @type {number} */ n, /** @type {string} */ what) => `${plural(n, 'way fits', 'ways fit')} nowhere (${what}): remove from the route`,
       behind: (/** @type {string} */ way) => `behind “${way}”`, atStart: 'to the start', near: (/** @type {string} */ halt) => `, after stop “${halt}”`,
       then: (/** @type {string} */ state) => `Afterwards: ${state}`, clean: 'all in order', unique: 'unambiguous', check: 'please check on the map',
-      noIdea: 'No automatic suggestion. Drag the way to its place in the list, or select the missing road in iD and insert it.',
+      noIdea: 'No automatic suggestion. Drag the way to its place in the list, or select the missing piece in iD and insert it.',
       noRole: (/** @type {number} */ n) => `${n}× stop without role`, nRoles: (/** @type {string} */ ref) => `Route ${ref}: added roles of stops`,
       roleless: (/** @type {number} */ n, /** @type {string} */ names) => `${plural(n, 'stop has', 'stops have')} no role and ${n === 1 ? 'is' : 'are'} listed among the ways (${names}). Set the role and move to the stop it belongs to.`,
       stopsFirst: 'Stops are listed between the ways. Usual order: all stops first, then the ways.', sortHalts: (/** @type {number} */ n) => `${plural(n, 'stop is', 'stops are')} not in driving order.`, haltsAfter: 'The order of the stops is checked once the ways have no gaps.',
       listed: (/** @type {number} */ n) => `number ${n} in the list`, far: 'far away from the route', stop: 'stop position', platform: 'platform',
       insert: (/** @type {string} */ name) => `Insert the selected way “${name}” into the route`, fits: 'fits: no errors', left: (/** @type {string} */ state) => `then: ${state}`,
-      undo: '↶ Undo', manual: 'Not uploaded yet. Save in iD as usual.', saving: 'iD is saving: cancel saving first to make changes.', modal: 'Please answer iD’s open question first.', stale: 'The route has changed in the meantime. Please try again.',
+      undo: 'Undo', manual: 'Not uploaded yet.', saving: 'iD is saving: cancel saving first to make changes.', modal: 'Please answer iD’s open question first.', stale: 'The route has changed in the meantime. Please try again.',
       beforeSave: (/** @type {number} */ n) => `Check before uploading: ${plural(n, 'route has', 'routes have')} new errors caused by your edits.`,
       checks: 'Checks', compare: 'Other direction', hintChecks: 'Check on the map before applying.', hintCompare: 'Click shows the section on the map.',
       harmed: (/** @type {number} */ n) => `Your edits have broken ${plural(n, 'route', 'routes')}:`, dismiss: 'Hide this notice', lostStart: 'way at the start deleted', lostEnd: 'way at the end deleted',
-      lostWhy: 'A way at the start or end of the route was deleted. That leaves no gap, but the route is shorter now. Select its replacement in iD and insert it, or undo.',
+      lostWhy: 'A way at the start or end was deleted, so the route is shorter now. Select a replacement in iD and insert it, or undo.',
+      turnWays: 'Turn the ways around', nWayRoles: (/** @type {string} */ ref) => `Route ${ref}: roles of the ways cleared`, ruleTip: 'Read about this rule in the wiki', justInfo: 'For information only.', joinHalts: (/** @type {number} */ n) => `${plural(n, 'stop position or platform is', 'stop positions or platforms are')} not listed with ${n === 1 ? 'its' : 'their'} stop.`,
       noFindings: 'Nothing found.', notChecked: 'Not checked', please: 'please check',
       banNo: (/** @type {string} */ from, /** @type {string} */ to, /** @type {string} */ turn) => `Forbidden: from “${from}” to “${to}” (${turn}).`, banOnly: (/** @type {string} */ from, /** @type {string} */ to, /** @type {string} */ turn) => `Mandatory after “${from}”: ${turn}. The route goes to “${to}”.`,
       turn: { left_turn: 'left turn', right_turn: 'right turn', straight_on: 'straight on', u_turn: 'U-turn', entry: 'no entry', exit: 'no exit' },
-      banTimed: 'Applies only at times or under a condition.', banWhy: 'If the bus may drive here, the restriction perhaps lacks except=psv.', openBan: 'Open restriction in iD',
+      banTimed: 'Applies only at times or under a condition.', banWhy: 'If the route may go here, the restriction perhaps lacks except=psv.', openBan: 'Open restriction in iD',
       noFrom: 'Start (from) is missing.', noTo: 'Destination (to) is missing.', noVersion: 'Built after the new scheme, but public_transport:version=2 is missing.', setTag: (/** @type {string} */ tag) => `Set ${tag}`,
       fromDiffers: (/** @type {string} */ v, /** @type {string} */ h) => `Start (from) is “${v}”, the first stop is called “${h}”. This may be intended.`, toDiffers: (/** @type {string} */ v, /** @type {string} */ h) => `Destination (to) is “${v}”, the last stop is called “${h}”. This may be intended.`,
       swapped: (/** @type {string} */ v, /** @type {string} */ h) => `Start and destination are probably swapped: tagged ${v}, driven ${h}.`,
       mTag: (/** @type {string} */ key, /** @type {string} */ own, /** @type {string} */ value, /** @type {string} */ name) => `${key} differs: “${own}” on ${name}, “${value}” on the master.`, mSet: 'Use the master’s value', mNoRef: 'The master has no route number (ref).', mThis: 'this route',
       mVariant: (/** @type {string} */ name) => `Variant missing from the master: ${name}`, mSelf: (/** @type {string} */ name) => `This route is missing from the master “${name}”.`, mAdd: 'Add to the master', mOneWay: 'The master only has this one direction.',
       mNone: (/** @type {number} */ n) => `No master loaded, although there ${n === 1 ? 'is 1 more variant' : `are ${n} more variants`} of this route.`, openMaster: 'Open master in iD', openLine: 'Open route',
-      hNew: (/** @type {string} */ name) => `Stop along the way is not in the route: ${name}`, hPart: (/** @type {string} */ what, /** @type {string} */ name) => `Missing at “${name}”: ${what}`, hWhere: (/** @type {string} */ what, /** @type {string} */ after) => `${what}, ${after ? `after “${after}”` : 'at the start'}. Not every route stops everywhere.`, hSide: 'Direction unclear.',
-      uTurns: (/** @type {number} */ n, /** @type {number} */ all) => `Turn restrictions at ${n} of ${all} transitions: the map is not loaded there.`, uHalts: 'Missing stops where the map is not loaded.', uSide: 'Missing stops: the side of the road cannot be told.', uGaps: 'Missing stops, first and last stop: the ways have gaps.',
+      hSide: 'Direction unclear.', offers: (/** @type {number} */ n) => `${plural(n, 'suggestion', 'suggestions')}: stops along the way`, offersWhy: 'Not an error. They are along the way but not in the route. Usually other routes call there.',
+      offerAfter: (/** @type {string} */ name) => `would come after “${name}”`, offerFirst: 'would come first', offerPart: (/** @type {string} */ what) => `${what} for a stop of the route`, offerBays: (/** @type {number} */ n) => `${n} bays`, offerAdd: (/** @type {string} */ name) => `Add “${name}” to the route`,
+      uTurns: (/** @type {number} */ n, /** @type {number} */ all) => `Turn restrictions at ${n} of ${all} transitions: the map is not loaded there.`, uHalts: 'Suggestions for stops where the map is not loaded.', uSide: 'Suggestions for stops: it cannot be told on which side one gets on.', uGaps: 'Missing stops, first and last stop: the ways have gaps.',
       uMissing: 'Stops, structure and ways not loaded: the route is incomplete.', uOrder: 'First and last stop: the stops are not in driving order.', uNames: 'The first or last stop has no name.', uOld: 'Order, turn restrictions and missing stops: in the old scheme all directions are in one relation.', uDirected: 'Ways in and out: the ways do not form a network that can be driven both ways. The relation may hold a single direction.', cOld: 'Old scheme: both directions are in this one relation, there is nothing to compare.',
       uVariants: (/** @type {number} */ n) => `${plural(n, 'variant', 'variants')} of the master: not loaded.`, loadVariants: 'Load variants', loadMap: (/** @type {number} */ n) => `Load surroundings (${plural(n, 'tile', 'tiles')})`, loadingMap: (/** @type {number} */ n) => `Loading surroundings, ${n} left …`, zoomIn: 'Please zoom in first, iD does not load anything at this zoom.', loadMapTip: 'Loads the map along the route: turn restrictions and stops beside it',
       cNone: 'No opposite direction found in the loaded area.', cPartial: 'The comparison needs both directions fully loaded.', cOther: 'Other variant', cShared: (/** @type {number} */ n) => `${n}% of the way shared`, cNormal: (/** @type {number} */ n) => `Usual differences (${n})`, cClean: 'No striking differences.', cSame: 'Both directions use the same ways.',
       cHere: 'There', cThere: 'Back', cOnlyHere: 'Stops only there', cOnlyThere: 'Stops only on the way back', fork: { parallel: 'separate carriageways', end: 'turning loop', oneway: 'oneway street', differs: 'different way' },
       nTags: (/** @type {string} */ ref) => `Route ${ref}: changed tags`, nMaster: (/** @type {string} */ ref) => `Master ${ref}: added variant`, nNewHalt: (/** @type {string} */ ref) => `Route ${ref}: added stop`,
-      siteHint: 'Click a stop to see what belongs to it. Dragging changes the order.', siteOther: 'Selected stop', siteMany: 'This feature belongs to several platforms.', bay: 'Bay', bayShared: 'on a platform with several bays',
+      siteHint: 'Click shows what belongs to it. Dragging changes the order.', siteOther: 'Selected stop', siteMany: 'This feature belongs to several platforms.', bay: 'Bay', bayShared: 'on a platform with several bays',
       gFound: 'Present', gDenied: 'Not there, says the platform', gMissing: 'Not found', gUnchecked: 'Not checked', gUntagged: 'Not tagged',
       things: { stop: 'stop position', waiting: 'waiting area', shelter: 'shelter', bench: 'bench', bin: 'waste basket', lit: 'lighting', tactile_paving: 'tactile paving', wheelchair: 'wheelchair', board: 'departures board', tickets: 'ticket machine', other: 'other', stop_area: 'stop_area', sidewalk: 'sidewalk' },
       how: { tag: 'tagged at the platform', area: 'same stop_area', ref: 'same sign (local_ref)', whole: 'belongs to the stop as a whole', route: 'listed with the platform in a route', name: 'nearby, same name', near: 'nearby', unclear: 'several platforms possible', shelter: 'tagged at the shelter', platform: 'platform mapped as line or area', road: 'sidewalk tagged at the road', relation: 'relation exists' },
@@ -1693,14 +1188,14 @@
   }, 500);
 
   /**
-   * @typedef {{ relation: Relation, items: Item[], road: boolean, old: boolean, analysis: Analysis, missing: number, roleless: Set<Member> }} Route
+   * @typedef {{ relation: Relation, items: Item[], road: Road, old: boolean, analysis: Analysis, missing: number, roleless: Set<Member> }} Route
    */
 
   /** @param {any} graph @param {Relation} relation @returns {Route} */
   function readRoute(graph, relation) {
     // An unchanged relation is the same object before and after the edits, its ways may not be.
     const cache = graph === context.history().base() ? cacheBefore : cacheNow;
-    const road = ROAD_ROUTES.has(relation.tags.route);
+    const road = roadOf(relation.tags);
     // Stops and platforms without a role would otherwise look like ways the bus drives on.
     const roleless = new Set(relation.members.filter((m) => { const e = m.role ? null : graph.hasEntity(m.id); return e && roleFor(e.tags); }));
     const items = relation.members.filter((m) => isRouteWay(m) && !roleless.has(m)).map((member, key) => ({ key, member, way: /** @type {Way | null} */ (graph.hasEntity(member.id) ?? null) }));
@@ -1708,10 +1203,12 @@
     const known = cache.get(relation);
     if (known && known.missing === missing && known.roleless.size === roleless.size && known.items.length === items.length && known.items.every((x, i) => x.way === items[i].way)) return known;
     const old = isOldScheme(relation.tags, relation.members);
-    const route = { relation, items, road, old, analysis: old ? analyseNet(items, road) : analyse(items, road), missing, roleless };
+    const route = { relation, items, road, old, analysis: old ? analyseNet(items, road) : orient(items, analyse(items, road), road, relation.members, (id) => pointsIn(graph, id), items[0]?.way ? pointsIn(graph, items[0].member.id) : []), missing, roleless };
     cache.set(relation, route);
     return route;
   }
+  /** Place of a node or way in the data before or after the edits. @param {any} graph @param {string} id @returns {Point[]} */
+  const pointsIn = (graph, id) => { const e = graph.hasEntity(id); return e?.loc ? [e.loc] : (e?.nodes ?? []).map((/** @type {string} */ n) => graph.hasEntity(n)?.loc).filter(Boolean); };
   /** @type {WeakMap<Relation, Route>} */ const cacheNow = new WeakMap();
   /** @type {WeakMap<Relation, Route>} */ const cacheBefore = new WeakMap();
 
@@ -1761,7 +1258,7 @@
     return loadedRelations.list;
   }
 
-  /** Relations to list: at the selection, touched by the edits, all others loaded. @returns {Array<{ title: string, routes: Route[] }>} */
+  /** Relations to list: at the selection, touched by the edits, all others loaded. @returns {Array<{ key: 'here' | 'changed' | 'others', title: string, routes: Route[] }>} */
   function listRoutes() {
     const graph = context.graph(), t = text();
     /** @type {Set<string>} */ const used = new Set();
@@ -1776,9 +1273,9 @@
       return list.sort((a, b) => Number(isWorse(b)) - Number(isWorse(a)) || errorsOf(b.analysis) - errorsOf(a.analysis)
         || (a.relation.tags.ref || '').localeCompare(b.relation.tags.ref || '', undefined, { numeric: true }) || (a.relation.tags.name || '').localeCompare(b.relation.tags.name || ''));
     };
-    const groups = [{ title: t.atSelection, routes: collect(around(context.selectedIDs())) },
-      { title: t.changed, routes: collect(touched()) }];
-    groups.push({ title: t.others, routes: collect(allRelations()) });
+    /** @type {Array<{ key: 'here' | 'changed' | 'others', title: string, routes: Route[] }>} */ const groups = [{ key: 'here', title: t.atSelection, routes: collect(around(context.selectedIDs())) },
+      { key: 'changed', title: t.changed, routes: collect(touched()) }];
+    groups.push({ key: 'others', title: t.others, routes: collect(allRelations()) });
     return groups.filter((g) => g.routes.length);
   }
 
@@ -1916,19 +1413,14 @@
   const lineOf = (/** @type {Way} */ way) => /** @type {Point[]} */ (way.nodes.map(locOf).filter(Boolean));
   const lengthOf = (/** @type {Way} */ way) => { const l = lineOf(way); return l.reduce((sum, p, i) => sum + (i ? distance(l[i - 1], p) : 0), 0); };
 
-  const DRIVABLE = /^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|road|busway|bus_guideway)(_link)?$/;
+  /** Whose oneway rules count for a route. @param {Tags} tags @returns {Road} */
+  const roadOf = (tags) => ROAD_ROUTES.has(tags.route) && tags.route;
+
   /** Loaded ways at a node that this kind of route may use. @param {Route} route @returns {WaysAt} */
   const networkOf = (route) => (node) => {
     const graph = context.graph(), entity = graph.hasEntity(node);
     if (!entity) return [];
-    return graph.parentWays(entity).filter((/** @type {Way} */ { tags }) => {
-      if (!route.road) return tags.railway === route.relation.tags.route || (route.relation.tags.route === 'train' && tags.railway === 'rail');
-      const bus = tags.bus ?? tags.psv;
-      if (tags.highway === 'pedestrian') return /^(yes|designated)$/.test(bus || '');
-      if (!DRIVABLE.test(tags.highway || '')) return false;
-      const access = bus ?? tags.motor_vehicle ?? tags.vehicle ?? tags.access;
-      return !/^(no|private)$/.test(access || '');
-    });
+    return graph.parentWays(entity).filter((/** @type {Way} */ { tags }) => !unfit(tags, route.relation.tags.route));
   };
 
   /** The route's ways as lines in driving direction; empty = not loaded. @param {Route} route @returns {Point[][]} */
@@ -1942,7 +1434,7 @@
   const placeOf = (id) => { const e = context.graph().hasEntity(id); return e?.loc ? [e.loc] : e?.nodes ? lineOf(e) : []; };
 
   /** @param {Route} route @param {Point[][]} lines */
-  const haltsIn = (route, lines) => haltsOf(route.relation.members, (m) => { const e = context.graph().hasEntity(m.id); return e ? { name: e.tags.name || '', points: placeOf(m.id) } : null; }, lines)
+  const haltsIn = (route, lines) => haltsOf(route.relation.members, (m) => { const e = context.graph().hasEntity(m.id); return e ? { name: e.tags.name || '', points: shapeOf(e) } : null; }, lines, { side: route.road ? sideOfPlatforms(route) : 0, ways: route.items.map((x) => x.member.id) })
     .map((h) => (route.old ? { ...h, misplaced: false } : h));
 
   /** Has iD loaded everything around this place, not just single members? @param {Point | undefined} loc */
@@ -2039,7 +1531,8 @@
         const points = side.platforms.flatMap((p) => p.points), equipment = equipmentOf(side, links), loaded = allLoaded(points, SEEN), wide = allLoaded(points, WIDE);
         const area = areaFinding(side, sides, here);
         const numbers = (/** @type {string[]} */ ids) => [...new Set(ids.flatMap((x) => graph.parentRelations(graph.entity(x))).filter((r) => isRoute(r.tags) && r.tags.ref).map((r) => /** @type {string} */ (r.tags.ref)))];
-        const refs = refFinding(side, numbers(side.platforms.map((p) => p.id)), numbers([...side.shared.map((p) => p.id), ...links.filter((l) => l.kind === 'stop').map((l) => l.thing.id)]));
+        const nets = [...new Set(side.platforms.flatMap((p) => graph.parentRelations(graph.entity(p.id))).filter((r) => isRoute(r.tags)).flatMap((r) => [r.tags.network, r.tags.operator]))];
+        const refs = refFinding(side, numbers(side.platforms.map((p) => p.id)), numbers([...side.shared.map((p) => p.id), ...links.filter((l) => l.kind === 'stop').map((l) => l.thing.id)]), nets);
         const inArea = here.areas.some((a) => a.members.some((m) => side.platforms.some((p) => p.id === m.id)));
         // Without the map around it, a missing relation only means that it is not known.
         return { side, links, equipment, overview: overviewOf(side, links, equipment, inArea, sidewalkOfRoad(side, here.roads)), area: area && (area.kind === 'none' ? wide : loaded) ? area : null, wide,
@@ -2068,7 +1561,8 @@
   // --- Checks of the opened route -------------------------------------------------
 
   /**
-   * @typedef {{ bans: Ban[], tags: TagFinding[], master: MasterFinding[], masters: Relation[], unloaded: string[], halts: NewHalt[], sites: Array<Site | null>, notes: string[], blind: number }} Checks
+   * @typedef {{ bans: Ban[], tags: TagFinding[], master: MasterFinding[], masters: Relation[], unloaded: string[], halts: NewHalt[], sites: Array<Site | null>, notes: string[], blind: number, more: Finding[] }} Checks
+   *   more: findings of all other rules, see rules.js
    *   blind: joints whose surroundings are not loaded, so that turn restrictions are unknown there
    *   sites: what belongs to each halt, in the order of the halts
    *   notes: what could not be checked
@@ -2076,18 +1570,34 @@
 
   const namedRoutes = () => allRelations().filter((r) => isRoute(r.tags));
 
-  /** 1 = platforms stand left of the drive, -1 = right. The map data itself tells. @param {Route} route @returns {number} */
-  function sideOfPlatforms(route) {
-    let sum = 0, count = 0;
-    const others = namedRoutes().filter((r) => r.id !== route.relation.id && r.tags.route === route.relation.tags.route).slice(0, 12);
-    for (const one of [route, ...others.map((r) => readRoute(context.graph(), r))]) {
-      // Without gaps the driving direction of every way is certain.
-      if (one.old || one.missing || one.analysis.gaps.length || one.items.length < 3) continue;
-      const found = platformSide(one.relation.members.filter((m) => kindOf(m.role) === 'platform').map((m) => ({ points: placeOf(m.id) })), linesOf(one));
-      sum += found.sum; count += found.count;
-      if (count >= 5) break;
+  /** @type {WeakMap<Route, { sum: number, count: number }>} */ const votes = new WeakMap();
+  /** What the platforms of one route tell about the side on which one gets on. @param {Route} route */
+  function votesOf(route) {
+    const before = votes.get(route);
+    if (before) return before;
+    // Without gaps the driving direction of every way is certain.
+    const found = route.old || route.missing || route.analysis.gaps.length || route.items.length < 3 ? { sum: 0, count: 0 }
+      : platformSide(route.relation.members.filter((m) => kindOf(m.role) === 'platform').map((m) => ({ points: placeOf(m.id) })), linesOf(route));
+    votes.set(route, found);
+    return found;
+  }
+
+  /** 1 = platforms stand left of the drive, -1 = right, 0 = unknown. @param {Route} route */
+  const sideOfPlatforms = (route) => sideFor(route).side;
+  /** The map data itself tells; sure: other routes say so, not just this one. @param {Route} route @returns {{ side: number, sure: boolean }} */
+  function sideFor(route) {
+    const clear = (/** @type {{ sum: number, count: number }} */ { sum, count }) => (count >= 3 && Math.abs(sum) * 2 >= count ? Math.sign(sum) : 0);
+    // Other routes first: a route whose ways run the wrong way round would only confirm itself.
+    const nearby = { sum: 0, count: 0 };
+    let asked = 0;
+    for (const r of namedRoutes().filter((x) => x.id !== route.relation.id && x.tags.route === route.relation.tags.route).slice(0, 12)) {
+      const found = votesOf(readRoute(context.graph(), r));
+      if (!found.count) continue;
+      nearby.sum += found.sum; nearby.count += found.count;
+      if (++asked >= 2 && nearby.count >= 10) break;
     }
-    return count >= 3 && Math.abs(sum) * 2 >= count ? Math.sign(sum) : 0;
+    const told = asked >= 2 ? clear(nearby) : 0;
+    return told ? { side: told, sure: true } : { side: clear(votesOf(route)) || clear(nearby), sure: false };
   }
 
   /** Loaded stops and platforms beside the route that it does not have. @param {Route} route @returns {Candidate[]} */
@@ -2120,7 +1630,7 @@
     if (unloaded.length) notes.push(t.uVariants(unloaded.length));
     if (old) {
       if (missing) notes.push(t.uMissing); else if (road && analysis.net && !analysis.net.directed) notes.push(t.uDirected);
-      return { bans: [], tags: tagFindings(relation.tags, relation.members, null, false), master: findings, masters, unloaded, halts: [], sites: halts.map((h) => siteOf(h, [], 0)), notes: [t.uOld, ...notes], blind: 0 };
+      return { bans: [], tags: tagFindings(relation.tags, relation.members, null, false), master: findings, masters, unloaded, halts: [], sites: halts.map((h) => siteOf(h, [], 0)), notes: [t.uOld, ...notes], blind: 0, more: moreOf(route, halts, masters, 0) };
     }
     if (missing) notes.push(t.uMissing); else if (!whole) notes.push(t.uGaps);
 
@@ -2140,7 +1650,7 @@
     }
 
     const [first, last] = [halts[0], halts[halts.length - 1]], inOrder = halts.length > 1 && !halts.some((h) => h.misplaced);
-    const ends = whole && inOrder ? { first: first.name, last: last.name } : null;
+    const ends = whole && inOrder ? { first: first.name, last: last.name, names: endNames(halts) } : null;
     if (whole && halts.length > 1) { if (!inOrder) notes.push(t.uOrder); else if (!first.name || !last.name) notes.push(t.uNames); }
     const tags = tagFindings(relation.tags, relation.members, ends, whole);
 
@@ -2157,8 +1667,44 @@
     const dark = sites.filter((s) => s && !s.loaded).length, lost = sites.filter((s) => !s).length;
     if (dark) notes.push(t.uStops(dark, halts.length));
     if (lost && !missing) notes.push(t.uSites(lost));
-    return { bans, tags, master: findings, masters, unloaded, halts: found, sites, notes, blind };
+    return { bans, tags, master: findings, masters, unloaded, halts: found, sites, notes, blind, more: moreOf(route, halts, masters, side) };
   }
+
+  /** All names a stop has, from its stop position and its platform. @param {Halt} halt */
+  const allNames = (halt) => halt.members.flatMap((m) => namesOfStop(context.graph().hasEntity(m.id)?.tags ?? {}));
+  /** @param {Halt[]} halts @returns {[string[], string[]]} */
+  const endNames = (halts) => [allNames(halts[0]), allNames(halts[halts.length - 1])];
+
+  /** The rules that need no display of their own. @param {Route} route @param {Halt[]} halts @param {Relation[]} masters @param {number} side @returns {Finding[]} */
+  function moreOf(route, halts, masters, side) {
+    const { relation: { tags, members }, items, road, analysis: { passes, gaps }, old, missing } = route, graph = context.graph(), mode = tags.route;
+    const tagsOf = (/** @type {string} */ id) => /** @type {Tags | null} */ (graph.hasEntity(id)?.tags ?? null), pointsAt = (/** @type {string} */ id) => { const e = graph.hasEntity(id); return e ? shapeOf(e) : []; };
+    // Members do not bring the ways around them; without the map nothing is known about them.
+    const roadsAt = (/** @type {string} */ id) => (mapLoaded(locOf(id)) ? graph.parentWays(graph.entity(id)).map((/** @type {Way} */ w) => w.tags) : null);
+    const whole = !missing && !gaps.length && items.length > 0, order = old ? 'ok' : orderOf(halts, sideFor(route).sure), inOrder = whole && halts.length > 1 && order === 'ok';
+    const found = [...unfitWays(items, mode), ...stopObjects(members, tagsOf, roadsAt), ...moreMasters(tags, masters, tagsOf),
+      ...moreTags(tags, !old && inOrder ? halts.map((h) => ({ names: allNames(h), points: h.members.flatMap((m) => pointsAt(m.id)) })) : null)];
+    if (old) return found;
+    const lines = linesOf(route), onRoad = (/** @type {Member} */ m) => m.type === 'node' && (!mapLoaded(locOf(m.id)) || !!stopObjects([m], (id) => ({ ...tagsOf(id), public_transport: 'platform' }), roadsAt).length);
+    found.push(...wrongRoles(members, tagsOf, onRoad), ...(schemeOf(tags, members) === 'new' ? wayRoles(items, members) : []));
+    if (!whole) return found;
+    const platforms = members.filter((m) => kindOf(m.role) === 'platform').map((m) => ({ id: m.id, name: tagsOf(m.id)?.name || '', points: pointsAt(m.id) }));
+    if (order === 'backwards') found.unshift(finding('H04', 'backwards', []));
+    else found.push(...bothDirections(tags, items, lines, platforms));
+    found.push(...trackFindings(items, passes, lines, mode, members.filter((m) => isStopRole(m.role)).flatMap((m) => pointsAt(m.id))));
+    if (inOrder && !halts.some((h) => h.far)) {
+      const loose = looseEnds(items, lines, halts, pointsAt), last = halts[halts.length - 1];
+      found.push(...loose);
+      const back = turnBack(items, passes, last, side, road, pointsAt, { waysAt: networkOf(route), lengthOf, lineOf });
+      let key = Math.max(...items.map((x) => x.key));
+      if (back.length) {
+        const longer = [...items, ...back.map((way) => ({ key: ++key, member: { id: way.id, type: 'way', role: '' }, way }))];
+        found.push(finding('W07', 'turn', [last.name, back.length], { at: [items.length - 1], ids: back.map((w) => w.id), fix: { order: longer } }));
+      }
+    }
+    return found;
+  }
+
 
   /** Loaded routes that may be the way back, best first. @param {Route} route @returns {Route[]} */
   function countersOf(route) {
@@ -2187,75 +1733,101 @@
   /** The assistant of migrate.js, which runs just before this file. */
   const migration = /** @type {any} */ (globalThis).__obrMigrate;
   delete /** @type {any} */ (globalThis).__obrMigrate;
+  const look = /** @type {typeof import('./look.js')} */ (/** @type {any} */ (globalThis).__obrLook);
+  delete /** @type {any} */ (globalThis).__obrLook;
+  const { CLASSES, classOf, icon, inkOn, shortName } = look;
 
-  const VERSION = '0.4.0';
+  const VERSION = '0.5.0';
   const STORE = 'obr-panel';
-  /** Place and size of the panel, kept between visits. @type {{ pos: { x: number, y: number } | null, collapsed: boolean }} */
-  const frame = { pos: null, collapsed: false };
+  /** Place and size of the panel and its last tab, kept between visits. @type {{ pos: { x: number, y: number } | null, collapsed: boolean, mode: string }} */
+  const frame = { pos: null, collapsed: false, mode: 'bus' };
   try {
     const saved = JSON.parse(localStorage.getItem(STORE) || '{}');
     if (Number.isFinite(saved?.pos?.x) && Number.isFinite(saved?.pos?.y)) frame.pos = { x: saved.pos.x, y: saved.pos.y };
     frame.collapsed = saved?.collapsed === true;
+    if (CLASSES.some((c) => c.key === saved?.mode)) frame.mode = saved.mode;
   } catch { /* unreadable – keep the defaults */ }
   const saveFrame = () => { try { localStorage.setItem(STORE, JSON.stringify(frame)); } catch { /* storage blocked */ } };
 
   // openstreetmap.org's Content Security Policy forbids style attributes and <style>, but allows this.
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(`
-    .obr { position:fixed; right:56px; top:76px; z-index:1000; width:380px; max-width:calc(100vw - 8px); max-height:calc(100vh - 130px); display:flex; flex-direction:column; box-sizing:border-box;
-      border-radius:8px; background:rgba(24,26,30,.96); color:#f1f3f4; font:12px/1.4 system-ui,sans-serif; user-select:none; box-shadow:0 4px 18px rgba(0,0,0,.45); overflow:hidden; }
+    .obr { --bg:#14181e; --raise:#1f252d; --lift:#2c343f; --rule:#36404c; --text:#eef2f6; --soft:#aab4c0; --act:#2f6fdf; --link:#8db8ff; --good:#63d495; --warn:#ffc857; --bad:#ff8a7d; --route:#2f6fdf; --ink:#fff;
+      color-scheme:dark; scrollbar-width:thin; position:fixed; right:56px; top:76px; z-index:1000; width:390px; max-width:calc(100vw - 8px); max-height:calc(100vh - 130px); display:flex; flex-direction:column; box-sizing:border-box;
+      border-radius:12px; border:1px solid var(--rule); background:var(--bg); color:var(--text); font:13px/1.4 system-ui,sans-serif; user-select:none; box-shadow:0 8px 28px rgba(0,0,0,.45); overflow:hidden; }
+    @media (max-width:480px) { .obr { right:4px; } }
     .obr * { box-sizing:border-box; }
-    .obr button { font:inherit; color:inherit; border:0; border-radius:4px; background:rgba(255,255,255,.14); padding:3px 8px; margin:0; height:auto; min-height:24px; width:auto; cursor:pointer; text-align:left; }
-    .obr button:hover { background:rgba(255,255,255,.26); }
-    .obr button:focus-visible, .obr [tabindex]:focus-visible { outline:2px solid #8ab4f8; outline-offset:1px; }
-    .obr button.main { background:#1a73e8; font-weight:600; }
-    .obr button.main:hover { background:#3b8af0; }
-    .obr button.on { background:#f1f3f4; color:#202124; font-weight:600; }
+    .obr-icon { width:16px; height:16px; flex:none; display:inline-block; vertical-align:-3px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+    .obr button { display:inline-flex; align-items:center; gap:5px; font:inherit; color:inherit; border:0; border-radius:7px; background:var(--lift); padding:3px 9px; margin:0; height:auto; min-height:26px; width:auto; cursor:pointer; text-align:left; }
+    .obr button:hover { background:#3a4552; }
+    .obr button:focus-visible, .obr [tabindex]:focus-visible, .obr a:focus-visible { outline:2px solid var(--link); outline-offset:1px; }
+    .obr button.main { background:var(--act); color:#fff; font-weight:600; } .obr button.main:hover { background:#4581ea; }
     .obr button:disabled { opacity:.5; cursor:default; }
-    .obr-head { display:flex; gap:6px; align-items:center; padding:6px 8px; font-weight:600; background:#111316; flex:none; }
-    .obr-version { margin-left:6px; font-weight:400; font-size:11px; color:#a8adb3; }
-    .obr-grip { flex:1; min-width:0; cursor:move; touch-action:none; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .obr-top, .obr-foot { padding:6px 8px; flex:none; display:flex; flex-direction:column; gap:6px; }
-    .obr-foot { border-top:1px solid #3c4043; background:#111316; }
+    .obr button.obr-ib { justify-content:center; width:28px; min-height:28px; padding:0; background:none; color:var(--soft); flex:none; } .obr button.obr-ib:hover { background:var(--lift); color:var(--text); } .obr button.obr-ib.on { color:var(--link); }
+    .obr-head { display:flex; gap:4px; align-items:center; padding:7px 7px 7px 12px; flex:none; } .obr-head.sub { padding-left:6px; }
+    .obr-version { margin-left:7px; font-weight:400; font-size:11px; color:var(--soft); }
+    .obr-grip { flex:1; min-width:0; cursor:move; touch-action:none; font-weight:600; overflow:hidden; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow-wrap:anywhere; }
+    .obr-badge { flex:none; display:inline-flex; align-items:center; justify-content:center; min-width:42px; max-width:88px; min-height:24px; padding:1px 7px; border-radius:6px; background:var(--route); color:var(--ink); font-weight:700; font-variant-numeric:tabular-nums; box-shadow:inset 0 0 0 1px rgba(255,255,255,.28); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .obr-head .obr-badge { margin-right:6px; }
+    .obr-top, .obr-foot { padding:0 10px 8px; flex:none; display:flex; flex-direction:column; gap:7px; }
+    .obr-foot { border-top:1px solid var(--rule); padding-top:7px; }
     .obr-line { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
-    .obr-scroll { flex:1 1 auto; min-height:90px; overflow-y:auto; overflow-x:hidden; position:relative; overscroll-behavior:contain; border-top:1px solid #3c4043; }
-    .obr-muted { color:#a8adb3; }
-    .obr-box { border-radius:6px; padding:6px 8px; background:#2b2f36; display:flex; flex-direction:column; gap:5px; }
-    .obr-box.warn { background:#4d3500; } .obr-box.bad { background:#571b17; } .obr-box.good { background:#123d25; }
-    .obr-ideas { max-height:200px; overflow-y:auto; display:flex; flex-direction:column; gap:6px; }
-    .obr-title { padding:7px 8px 3px; font-weight:600; color:#a8adb3; }
-    .obr-card { display:flex; gap:8px; align-items:center; padding:5px 8px; cursor:pointer; }
-    .obr-card:hover, .obr-row:hover { background:rgba(255,255,255,.09); }
-    .obr-ref { flex:none; min-width:36px; padding:1px 6px; border-radius:4px; text-align:center; font-weight:700; background:#1a73e8; color:#fff; }
-    .obr-main { flex:1; min-width:0; overflow-wrap:anywhere; }
-    .obr-tag { display:inline-block; border-radius:4px; padding:0 5px; margin:1px 4px 1px 0; background:#3c4043; }
-    .obr-halt { display:flex; gap:8px; align-items:center; padding:5px 8px 5px 6px; background:#2b2f36; cursor:pointer; position:sticky; top:0; z-index:2; border-top:1px solid #3c4043; }
-    .obr-halt.drag { cursor:grab; position:static; background:none; touch-action:none; }
-    .obr-dot { flex:none; min-width:24px; height:20px; line-height:16px; border-radius:10px; border:2px solid #fff; background:#0b57d0; color:#fff; text-align:center; font-weight:700; font-size:11px; padding:0 3px; }
-    .obr-dot.bad { background:#b3261e; }
-    .obr-row { display:flex; gap:6px; align-items:center; margin-left:17px; padding:3px 8px 3px 12px; border-left:3px solid #1a73e8; cursor:grab; touch-action:none; }
-    .obr-row.stray { border-left-color:#e8710a; background:rgba(232,113,10,.16); }
-    .obr-row.wrong { border-left-color:#d93025; } .obr-row.unknown { border-left-color:#80868b; border-left-style:dashed; cursor:default; }
-    .obr-row.picked { background:#7a5b00; } .obr-row.current { box-shadow:inset 0 0 0 1px #8ab4f8; }
-    .obr-num { flex:none; width:26px; text-align:right; color:#a8adb3; font-variant-numeric:tabular-nums; }
-    .obr-gap { margin:0 8px 0 17px; padding:4px 8px; border-left:3px dotted #d93025; background:rgba(217,48,37,.25); display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
-    .obr-drop { position:absolute; left:0; right:0; height:0; border-top:3px solid #fbbc04; z-index:3; pointer-events:none; }
-    .obr-drop.good { border-top-color:#34a853; }
-    .obr-drop span { position:absolute; right:6px; top:2px; padding:1px 7px; border-radius:4px; background:#fbbc04; color:#202124; font-weight:600; }
-    .obr-drop.good span { background:#34a853; color:#fff; }
-    .obr-ghost { position:fixed; z-index:1001; pointer-events:none; padding:3px 9px; border-radius:5px; background:#fbbc04; color:#202124; font:600 12px/1.4 system-ui,sans-serif; box-shadow:0 2px 8px rgba(0,0,0,.4); }
-    .obr-site { padding:4px 8px 8px 37px; display:flex; flex-direction:column; gap:4px; } .obr-place { padding:3px 8px 0 37px; }
-    .obr-tag.sure, .obr button.obr-tag.sure { background:#00626b; } .obr-tag.guess, .obr button.obr-tag.guess { background:#9a3412; } .obr-tag.tagged { background:#1e6b3c; }
-    .obr button.obr-tag { min-height:0; padding:0 5px; margin:1px 4px 1px 0; }
-    .obr-tag.good, .obr button.obr-tag.good { background:#1e6b3c; } .obr-tag.bad, .obr button.obr-tag.bad { background:#b3261e; } .obr-tag.warn, .obr button.obr-tag.warn { background:#8a5a00; }
-    .obr-tag.tagged-old { background:#5b3a8c; }
-    .obr-tag.open, .obr button.obr-tag.open { background:#3c4043; color:#c4c7cc; }
-    .obr-tag.unclear, .obr button.obr-tag.unclear { background:#5f6368; }
-    .obr-legend { display:flex; flex-wrap:wrap; gap:2px 12px; color:#c4c8cc; } .obr-dash { display:inline-block; width:26px; height:0; margin-right:5px; vertical-align:middle; border-top:3px dashed #26a5b3; }
+    .obr-tabs { display:flex; flex:none; border-bottom:1px solid var(--rule); padding:0 6px; overflow-x:auto; scrollbar-width:none; } .obr-top + .obr-tabs { margin-top:-2px; }
+    .obr button.obr-tab { flex:1 0 58px; flex-direction:column; justify-content:center; gap:2px; padding:6px 4px 5px; border-radius:0; background:none; color:var(--soft); font-size:11px; line-height:1.25; position:relative; border-bottom:3px solid transparent; white-space:nowrap; }
+    .obr button.obr-tab:hover { color:var(--text); background:none; } .obr button.obr-tab[aria-selected=true] { color:var(--text); font-weight:600; border-bottom-color:var(--link); }
+    .obr-tab .obr-icon { width:20px; height:20px; } .obr-tab b { font-weight:inherit; font-variant-numeric:tabular-nums; }
+    .obr-pin { position:absolute; top:3px; left:calc(50% + 9px); min-width:15px; height:15px; padding:0 4px; border-radius:8px; font:700 10px/15px system-ui,sans-serif; text-align:center; color:#14181e; background:var(--warn); } .obr-pin.bad { background:var(--bad); }
+    .obr-scroll { flex:1 1 auto; min-height:90px; overflow-y:auto; overflow-x:hidden; position:relative; overscroll-behavior:contain; }
+    .obr-muted { color:var(--soft); } .obr a.obr-rule { margin-left:auto; color:var(--soft); font-size:11px; text-decoration:underline; text-underline-offset:2px; } .obr a.obr-rule:hover { color:var(--text); }
+    .obr-box { border-radius:8px; padding:8px 10px; background:var(--raise); display:flex; flex-direction:column; gap:6px; border-left:3px solid var(--rule); }
+    .obr-box.warn { border-left-color:var(--warn); } .obr-box.bad { border-left-color:var(--bad); } .obr-box.good { border-left-color:var(--good); }
+    .obr-say { display:flex; gap:8px; align-items:flex-start; } .obr-say > .obr-icon { margin-top:1px; }
+    .i-good { color:var(--good); } .i-warn { color:var(--warn); } .i-bad { color:var(--bad); } .i-info, .i-part { color:var(--soft); }
+    .obr-ideas { max-height:220px; overflow-y:auto; display:flex; flex-direction:column; gap:6px; }
+    .obr-title { display:flex; align-items:center; gap:8px; min-height:30px; padding:6px 10px 2px 12px; font-size:12px; color:var(--soft); } .obr-title .obr-main { font-weight:600; }
+    .obr-family { display:flex; gap:10px; align-items:flex-start; padding:3px 6px 3px 12px; } .obr-family + .obr-family { border-top:1px solid rgba(255,255,255,.06); } .obr-family > .obr-badge { margin-top:6px; width:62px; } .obr [hidden] { display:none; }
+    .obr-search { display:flex; align-items:center; gap:7px; margin:8px 10px 0 12px; padding:0 9px; border-radius:7px; background:var(--raise); color:var(--soft); } .obr-search:focus-within { outline:2px solid var(--link); }
+    .obr input.obr-find-line { flex:1; min-width:0; height:30px; margin:0; padding:0; border:0; outline:0; background:none; color:var(--text); font:inherit; box-shadow:none; }
+    .obr-lines { flex:1; min-width:0; }
+    .obr-card { display:flex; gap:8px; align-items:center; min-height:36px; padding:4px 6px 4px 8px; border-radius:7px; cursor:pointer; }
+    .obr-card:hover, .obr-row:hover { background:rgba(255,255,255,.07); }
+    .obr-main { flex:1; min-width:0; overflow-wrap:anywhere; } .obr-main > .obr-muted, .obr-why { font-size:12px; }
+    .obr-why.bad { color:var(--bad); } .obr-why.warn { color:var(--warn); }
+    .obr-bar { height:4px; border-radius:2px; background:var(--lift); overflow:hidden; } .obr-bar i { display:block; height:100%; width:var(--part); background:var(--link); }
+    .obr-tag { display:inline-flex; align-items:center; gap:4px; border-radius:5px; padding:0 6px; margin:1px 4px 1px 0; background:var(--lift); font-size:12px; } .obr-tag .obr-icon { width:13px; height:13px; }
+    .obr button.obr-tag { min-height:24px; padding:0 7px; margin:0; }
+    .obr-tag.bad, .obr button.obr-tag.bad { background:#4a211f; color:#ffc4bc; } .obr-tag.warn, .obr button.obr-tag.warn { background:#443714; color:#ffe09a; } .obr-tag.good { background:#173b29; color:#a8ecc6; }
+    .obr-tag.tagged-old { background:#3f3060; color:#dccbff; }
+    .obr-halt { display:flex; gap:9px; align-items:center; min-height:34px; padding:4px 8px 4px 8px; background:var(--raise); cursor:pointer; position:sticky; top:0; z-index:2; }
+    .obr-halt.drag { cursor:grab; position:relative; top:auto; z-index:auto; background:none; touch-action:none; } .obr-halt.drag:hover { background:rgba(255,255,255,.05); }
+    .obr-halt::before { content:''; position:absolute; left:19px; top:0; bottom:0; width:5px; background:var(--band); } .obr-halt:first-child::before { top:50%; } .obr-halt.last::before { bottom:50%; } .obr-halt.drag.open::before { bottom:0; }
+    .obr-dot { flex:none; position:relative; min-width:27px; height:22px; line-height:18px; border-radius:11px; border:2px solid var(--band); background:#fff; color:#14181e; text-align:center; font-weight:700; font-size:11px; padding:0 3px; font-variant-numeric:tabular-nums; }
+    .obr-dot.bad { border-color:var(--bad); background:var(--bad); }
+    .obr-kinds { display:inline-flex; gap:3px; color:var(--soft); } .obr-kinds .obr-icon { width:14px; height:14px; }
+    .obr-row { display:flex; gap:6px; align-items:center; margin-left:19px; padding:4px 8px 4px 14px; border-left:5px solid var(--band); cursor:grab; touch-action:none; }
+    .obr-row.stray { border-left-color:#f08a3c; background:rgba(240,138,60,.14); }
+    .obr-row.wrong { border-left-color:var(--bad); } .obr-row.unknown { border-left-color:#80868b; border-left-style:dashed; cursor:default; }
+    .obr-row.picked { background:#5c4a10; } .obr-row.current { box-shadow:inset 0 0 0 1px var(--link); }
+    .obr-num { flex:none; width:26px; text-align:right; color:var(--soft); font-variant-numeric:tabular-nums; }
+    .obr-gap { margin:0 8px 0 19px; padding:5px 8px 5px 12px; border-left:5px dotted var(--bad); background:#3a1d1c; border-radius:0 7px 7px 0; display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+    .obr-drop { position:absolute; left:0; right:0; height:0; border-top:3px solid var(--warn); z-index:3; pointer-events:none; }
+    .obr-drop.good { border-top-color:var(--good); }
+    .obr-drop span { position:absolute; right:6px; top:2px; padding:1px 7px; border-radius:4px; background:var(--warn); color:#14181e; font-weight:600; }
+    .obr-drop.good span { background:var(--good); }
+    .obr-ghost { position:fixed; z-index:1001; pointer-events:none; padding:3px 9px; border-radius:7px; background:#ffc857; color:#14181e; font:600 13px/1.4 system-ui,sans-serif; box-shadow:0 2px 8px rgba(0,0,0,.4); }
+    .obr-site { padding:4px 10px 10px 45px; position:relative; display:flex; flex-direction:column; gap:5px; } .obr-site::before { content:''; position:absolute; left:19px; top:0; bottom:0; width:5px; background:var(--band); } .obr-site.free { padding-left:12px; } .obr-site.free::before, .obr-site.last::before { content:none; } .obr-place { padding:3px 10px 0 12px; }
+    .obr-tag.sure, .obr button.obr-tag.sure { background:#0d4a52; } .obr-tag.guess, .obr button.obr-tag.guess { background:#66331a; } .obr-tag.tagged { background:#1f4a33; }
+    .obr button.obr-site-tag { margin:1px 4px 1px 0; }
+    .obr-tag.unclear, .obr button.obr-tag.unclear { background:#4a525c; }
+    .obr-legend { display:flex; flex-wrap:wrap; gap:2px 12px; color:var(--soft); font-size:12px; } .obr-dash { display:inline-block; width:26px; height:0; margin-right:5px; vertical-align:middle; border-top:3px dashed #26a5b3; }
     .obr-dash.guess { border-top:3px dotted #f08a4b; } .obr-dash.unclear { border-top:2px dotted #bdc1c6; }
-    .obr-alert { margin:6px 8px 0; flex:none; } .obr-alert .obr-main { font-weight:600; }
-    .obr-list { display:flex; flex-direction:column; gap:6px; padding:6px 8px; }
+    .obr-alert { margin:0 10px 8px; flex:none; }
+    .obr-list { display:flex; flex-direction:column; gap:6px; padding:8px 10px; }
     .obr-list ul { margin:0; padding-left:16px; list-style:disc; }
+    .obr-offers { margin:4px 10px 10px; border:1px dashed #4b6690; border-radius:8px; overflow:hidden; } .obr-offer-head { display:flex; gap:8px; align-items:flex-start; padding:8px 10px; cursor:pointer; } .obr-offer-head:hover { background:rgba(141,184,255,.08); } .obr-offer-head > .i-add { color:var(--link); margin-top:2px; } .obr-offers > .obr-line { padding:4px 10px 8px; }
+    .obr-offer { display:flex; gap:6px; align-items:center; padding:3px 6px 3px 34px; border-top:1px solid rgba(255,255,255,.06); } .obr-offer.bay { padding-left:50px; } .obr-offer[role=button] { cursor:pointer; padding-right:10px; }
+    .obr-find { border-radius:8px; background:var(--raise); } .obr-find-head { display:flex; gap:8px; align-items:flex-start; padding:7px 6px 7px 10px; cursor:pointer; border-radius:8px; } .obr-find-head:hover { background:rgba(255,255,255,.05); }
+    .obr-find-head > .obr-icon { margin-top:2px; } .obr-find-head > .obr-ib { margin:-3px 0; } .obr-find-more { padding:0 10px 9px 34px; display:flex; flex-direction:column; gap:7px; }
     .obr-map path, .obr-map line { fill:none; stroke-linecap:round; stroke-linejoin:round; }
     .obr-map .casing { stroke:#fff; stroke-width:9px; stroke-opacity:.75; }
     .obr-map .way { stroke:#1a73e8; stroke-width:5px; stroke-opacity:.85; }
@@ -2268,7 +1840,7 @@
     .obr-map .gap { stroke:#d93025; stroke-width:3px; stroke-dasharray:3 7; }
     .obr-map .end { fill:#d93025; stroke:#fff; stroke-width:2px; }
     .obr-map .halt { fill:#0b57d0; stroke:#fff; stroke-width:2px; } .obr-map .halt.bad { fill:#b3261e; }
-    .obr-map .ban { fill:#fff; stroke:#d93025; stroke-width:4px; } .obr-map .new { fill:#34a853; stroke:#fff; stroke-width:2px; }
+    .obr-map .ban { fill:#fff; stroke:#d93025; stroke-width:4px; } .obr-map .new { fill:#fff; stroke:#2f6fdf; stroke-width:2px; stroke-dasharray:3 2; } .obr-map .plus { stroke:#2f6fdf; stroke-width:2px; }
     .obr-map .place { stroke:#00838f; stroke-width:4px; stroke-opacity:.9; } .obr-map .anchor { fill:#00838f; stroke:#fff; stroke-width:2px; }
     .obr-map .place.shared { stroke-width:2px; stroke-dasharray:2 5; stroke-opacity:.7; }
     .obr-map .link { stroke-width:3px; stroke-linecap:butt; } .obr-map .link.back { stroke:#fff; stroke-width:6px; stroke-opacity:.8; }
@@ -2280,9 +1852,9 @@
 
   /** @type {HTMLDivElement | null} */ let panel = null;
   /** @type {HTMLElement | null} */ let scroller = null;
-  /** What the panel shows. @type {{ id: string | null, tab: 'ways' | 'halts' | 'checks' | 'compare', other: string | null, usual: boolean, picked: Set<number>, anchor: number, open: Map<string, boolean>, line: boolean, message: string, saving: boolean, focus: string, chosen: boolean, seeking: boolean }} */
+  /** What the panel shows. @type {{ id: string | null, mode: string, seen: string, filter: string, tab: 'ways' | 'halts' | 'checks' | 'compare', other: string | null, usual: boolean, picked: Set<number>, anchor: number, open: Map<string, boolean>, line: boolean, message: string, saving: boolean, focus: string, chosen: boolean, seeking: boolean }} */
   // focus: stop (or a part of it) whose belongings are shown; chosen: by clicking in the panel, not by selecting in iD
-  const view = { id: null, tab: 'ways', other: null, usual: false, picked: new Set(), anchor: -1, open: new Map(), line: true, message: '', saving: false, focus: '', chosen: false, seeking: false };
+  const view = { id: null, mode: frame.mode, seen: '', filter: '', tab: 'ways', other: null, usual: false, picked: new Set(), anchor: -1, open: new Map(), line: true, message: '', saving: false, focus: '', chosen: false, seeking: false };
   /** The opened route with everything derived from it. @type {null | { route: Route, halts: Halt[], cuts: Array<{ halt: Halt, number: number, cut: number }>, ideas: Suggestion[], stray: Set<number>, checks: Checks, state: { graph: any, loads: number, lang: string } }} */
   let open = null;
   /** The way back of the opened route, worked out when its tab is shown. @type {null | { state: object, id: string | null, list: Route[], other: Route | null, sections: Fork[], shared: number, onlyHere: string[], onlyThere: string[] }} */
@@ -2309,6 +1881,61 @@
     return node;
   }
 
+  /** For what is done again and again: a drawing instead of words, which are in its title. @param {string} name @param {string} title @param {() => void} action @param {string} [more] */
+  function iconButton(name, title, action, more = '') {
+    const node = button('', action, `obr-ib ${more}`.trim(), title);
+    node.append(icon(name));
+    return node;
+  }
+  /** A sentence behind its icon. @param {string} name @param {Array<Node | string | null | undefined | false>} words */
+  const saying = (name, ...words) => { const node = el('div', 'obr-say', el('div', 'obr-main', ...words)); node.prepend(icon(name)); return node; };
+
+  /**
+   * @param {Array<{ key: string, label: string, icon: string, count?: number, state?: 'bad' | 'warn' | '', pin?: string, title?: string }>} tabs @param {string} current @param {(key: string) => void} pick
+   */
+  function tabBar(tabs, current, pick) {
+    const bar = el('div', 'obr-tabs');
+    bar.setAttribute('role', 'tablist');
+    for (const one of tabs) {
+      const node = button('', () => pick(one.key), 'obr-tab', '');
+      node.append(icon(one.icon), el('span', '', one.label, one.count !== undefined && el('b', '', ` ${one.count}`)), ...(one.state ? [el('span', `obr-pin ${one.state}`, one.pin ?? '!')] : []));
+      node.setAttribute('role', 'tab');
+      node.setAttribute('aria-selected', String(one.key === current));
+      node.dataset.tab = one.key;
+      if (one.title) node.title = one.title;
+      node.addEventListener('keydown', (event) => {
+        const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+        if (!step) return;
+        event.preventDefault();
+        const next = tabs[(tabs.indexOf(one) + step + tabs.length) % tabs.length].key;
+        pick(next);
+        /** @type {HTMLElement | null | undefined} */ (panel?.querySelector(`.obr-tab[data-tab="${next}"]`))?.focus();
+      });
+      bar.append(node);
+    }
+    return bar;
+  }
+
+  const pencil = document.createElement('canvas').getContext('2d');
+  /** The colour a line has in the data as #rrggbb; '' = none, or not a colour. @param {Tags} tags */
+  function colourOf(tags) {
+    if (!pencil || !tags.colour || !CSS.supports('color', tags.colour)) return '';
+    pencil.fillStyle = '#000000';
+    pencil.fillStyle = tags.colour;
+    const found = String(pencil.fillStyle);
+    return /^#[0-9a-f]{6}$/i.test(found) ? found : '';
+  }
+  /** Has everything inside use the colour of the line. @param {HTMLElement} node @param {Tags} tags */
+  function paint(node, tags) {
+    const colour = colourOf(tags) || '#2f6fdf';
+    node.style.setProperty('--route', colour);
+    node.style.setProperty('--ink', inkOn(colour));
+    node.style.setProperty('--band', `color-mix(in srgb, ${colour} 78%, #ffffff)`);
+    return node;
+  }
+  /** The number of a line as its sign. @param {Tags} tags */
+  const badge = (tags) => { const node = paint(el('span', 'obr-badge', tags.ref || '–'), tags); node.title = `${text().modes[/** @type {'bus'} */ (tags.route)] ?? tags.route} ${tags.ref || ''}`.trim(); return node; };
+
   /** Makes a row usable by keyboard too. @param {HTMLElement} node @param {(event: MouseEvent | KeyboardEvent) => void} action */
   function clickable(node, action) {
     node.tabIndex = 0;
@@ -2324,6 +1951,18 @@
   const nameOf = (/** @type {Item} */ x) => (x.way ? x.way.tags.name || x.way.tags.ref || x.way.tags.highway || x.way.tags.railway || text().unnamed : text().notLoaded);
   /** Different names once each, shortened. @param {Item[]} items */
   const namesOf = (items) => { const all = [...new Set(items.map(nameOf))]; return all.slice(0, 3).join(', ') + (all.length > 3 ? ' …' : ''); };
+
+  /** What is wrong, and what to think of. @param {Finding} f */
+  const wordsFor = (f) => WORDS[settings.lang === 'de' ? 'de' : 'en'][f.kind](...f.args);
+  /** Number of the rule, leading to its description. @param {string} rule */
+  function ruleLink(rule) {
+    const german = settings.lang === 'de', link = /** @type {HTMLAnchorElement} */ (el('a', 'obr-rule', rule));
+    link.href = `https://github.com/WizoneDE/osm-bus-relation/wiki/${german ? 'Regelwerk' : 'Rule-Set'}#${rule.toLowerCase()}`;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.title = text().ruleTip;
+    return link;
+  }
 
   /** @param {Analysis} a @param {string} [good] */
   function stateText(a, good = text().clean) {
@@ -2408,8 +2047,8 @@
   function renderAlert() {
     const t = text(), list = view.saving ? [] : alert.shown.filter((id) => id !== view.id).map((id) => context.graph().hasEntity(id)).filter(Boolean);
     if (!list.length) return null;
-    const box = el('div', 'obr-box bad obr-alert', el('div', 'obr-line', el('span', 'obr-main', t.harmed(list.length)), button('✕', () => { for (const id of alert.shown) alert.aside.add(id); alert.shown = []; render(); }, '', t.dismiss)),
-      el('div', 'obr-line', ...list.slice(0, 8).map((r) => button(refOf(r), () => { frame.collapsed = false; openRoute(r.id); }, 'main', r.tags.name || '')), list.length > 8 && `+${list.length - 8}`));
+    const box = el('div', 'obr-box bad obr-alert', el('div', 'obr-line', el('b', 'obr-main', t.harmed(list.length)), iconButton('close', t.dismiss, () => { for (const id of alert.shown) alert.aside.add(id); alert.shown = []; render(); })),
+      el('div', 'obr-line', ...list.slice(0, 8).map((r) => { const go = button(refOf(r), () => { frame.collapsed = false; openRoute(r.id); }, 'main', r.tags.name || ''); go.prepend(icon(classOf(r.tags.route))); return go; }), list.length > 8 && `+${list.length - 8}`));
     box.setAttribute('role', 'status');
     return box;
   }
@@ -2601,6 +2240,15 @@
     if (edit(master, { members: [...master.members, { id, type: 'relation', role: '' }] }, text().nMaster(refOf(master)))) { readOpen(); say(''); }
   }
 
+  /** @param {Finding} f */
+  function applyFinding(f) {
+    if (!open || !f.fix) return;
+    const { relation, items } = open.route, t = text();
+    if ('tags' in f.fix) { applyTags(relation, f.fix.tags); return; }
+    if ('order' in f.fix) { applyOrder(f.fix.order, t.nWays(refOf(relation)), new Set(f.fix.order.filter((x) => !items.includes(x)).map((x) => x.key))); return; }
+    if (edit(relation, { members: f.fix.members }, (f.rule === 'W08' ? t.nWayRoles : t.nRoles)(refOf(relation)))) refresh();
+  }
+
   /** @param {Suggestion} idea */
   function applyIdea(idea) {
     if (!open) return;
@@ -2665,6 +2313,7 @@
       add(ban.sometimes ? 'warn' : 'bad', `${(kind === 'no' ? t.banNo : t.banOnly)(nameOf(items[ban.at]), nameOf(items[ban.to]), words)} ${ban.sometimes ? t.banTimed : t.banWhy}`, pointsOf(items.slice(ban.at, ban.to + 1)));
     }
     for (const f of checks.tags) add('warn', f.kind === 'fromDiffers' || f.kind === 'toDiffers' || f.kind === 'swapped' ? t[f.kind](f.value, f.halt) : t[f.kind]);
+    for (const f of checks.more) if (f.level !== 'info' && !(draft && f.rule.startsWith('M'))) add(f.level === 'error' ? 'bad' : 'warn', wordsFor(f).join(' '), [...pointsOf(f.at.map((i) => items[i])), ...f.ids.flatMap(placeOf)]);
     if (!draft) {
       for (const f of checks.master) {
         add('warn', f.kind === 'tag' ? t.mTag(f.key, f.own, f.value, f.route === r.id ? t.mThis : f.route) : f.kind === 'variant' ? (f.route === r.id ? t.mSelf(f.master) : t.mVariant(f.route)) : f.kind === 'noMaster' ? t.mNone(f.routes.length) : f.kind === 'noRef' ? t.mNoRef : t.mOneWay);
@@ -2703,10 +2352,10 @@
   const helperApi = () => {
     /** @type {{ graph: any, loads: number, token: object }} */ let last = { graph: null, loads: -1, token: {} };
     return {
-      language: () => settings.lang, graph: () => context.graph(), el, button, clickable, nameOf, lineOf, lengthOf, placeOf,
+      language: () => settings.lang, graph: () => context.graph(), icon, el, button, clickable, nameOf, lineOf, lengthOf, placeOf,
       state: () => { const graph = context.graph(); if (last.graph !== graph || last.loads !== loads) last = { graph, loads, token: {} }; return last.token; },
       isWay: (/** @type {Member} */ m) => isRouteWay(m) && !roleFor(context.graph().hasEntity(m.id)?.tags ?? {}), isStop: (/** @type {Member} */ m) => m.type !== 'relation' && (isStopRole(m.role) || !!roleFor(context.graph().hasEntity(m.id)?.tags ?? {})), stopRole: roleFor,
-      roads: (/** @type {Relation} */ r) => { const road = ROAD_ROUTES.has(r.tags.route); return { road, waysAt: networkOf(/** @type {Route} */ ({ relation: r, road })), forbidden: forbiddenTurns(r) }; },
+      roads: (/** @type {Relation} */ r) => { const road = roadOf(r.tags); return { road, waysAt: networkOf(/** @type {Route} */ ({ relation: r, road })), forbidden: forbiddenTurns(r) }; },
       stopsAlong, check: verdictOf,
       along: (/** @type {Relation} */ r, /** @type {Point[]} */ points) => {
         let best = { distance: Infinity, along: 0 }, total = 0;
@@ -2724,8 +2373,8 @@
       masterOf: (/** @type {Relation} */ r) => context.graph().parentRelations(context.graph().hasEntity(r.id) || r).find((/** @type {Relation} */ m) => m.tags.type === 'route_master') ?? null,
       near: (/** @type {Point} */ a, /** @type {Point} */ b) => context.history().intersects(iD.geoExtent([Math.min(a[0], b[0]), Math.min(a[1], b[1])], [Math.max(a[0], b[0]), Math.max(a[1], b[1])])).filter((/** @type {any} */ e) => e.type === 'way' && (DRIVABLE.test(e.tags.highway || '') || RAIL_ROUTES.has(e.tags.railway) || e.tags.railway === 'rail')),
       show: (/** @type {Point[]} */ points) => showOnMap(points), selected: () => (context.selectedIDs().length === 1 && context.graph().hasEntity(context.selectedIDs()[0])) || null,
-      moveTo: (/** @type {Item[]} */ items, /** @type {Set<number>} */ keys, /** @type {number} */ at, /** @type {boolean} */ road) => moveTo(items, keys, at, road).order,
-      placeNew: (/** @type {Item[]} */ items, /** @type {Item} */ item, /** @type {boolean} */ road) => placeNew(items, item, road).order,
+      moveTo: (/** @type {Item[]} */ items, /** @type {Set<number>} */ keys, /** @type {number} */ at, /** @type {Road} */ road) => moveTo(items, keys, at, road).order,
+      placeNew: (/** @type {Item[]} */ items, /** @type {Item} */ item, /** @type {Road} */ road) => placeNew(items, item, road).order,
       split: (/** @type {Array<{ node: string, ways: string[] }>} */ spots) => {
         view.message = '';
         if (!mayEdit([])) return false;
@@ -2871,7 +2520,12 @@
         if (cx > -20 && cy > -20 && cx < width + 20 && cy < height + 20) marks.push(svg('circle', { class: name, cx, cy, r: radius }));
       };
       for (const ban of checks.bans) spot(locOf(ban.node), 'ban', 8);
-      if (view.tab === 'checks') for (const halt of checks.halts) for (const m of halt.members) spot(placeOf(m.id)[0], 'new', 7);
+      if (view.tab === 'checks' && offersShown()) for (const halt of checks.halts) for (const m of halt.members) {
+        const [place] = placeOf(m.id);
+        spot(place, 'new', 7);
+        const [cx, cy] = place ? at(place) : [-1, -1];
+        if (cx > 0 && cy > 0 && cx < width && cy < height) marks.push(svg('path', { class: 'plus', d: `M${cx - 3.5} ${cy}h7M${cx} ${cy - 3.5}v7` }));
+      }
       if (settings.halts) {
         halts.forEach((halt, i) => {
           const e = context.graph().hasEntity((halt.members.find((m) => kindOf(m.role) === 'stop') ?? halt.members[0]).id);
@@ -2933,26 +2587,30 @@
       document.body.append(panel);
     }
     const scrolled = scroller?.scrollTop ?? 0, kind = scroller?.dataset.kind;
-    const grip = el('span', 'obr-grip', open ? open.route.relation.tags.name || `${t.title} ${refOf(open.route.relation)}` : `⠿ ${t.title}`);
-    grip.title = `${open ? grip.textContent : t.drag} · ${VERSION}`;
+    const before = panel.contains(document.activeElement) ? labelOf(document.activeElement) : '';
+    const grip = el('span', 'obr-grip', open ? shortName(open.route.relation.tags) || `${t.route} ${refOf(open.route.relation)}` : t.title);
+    grip.title = `${open ? open.route.relation.tags.name || grip.textContent : t.drag} · ${VERSION}`;
     if (!open) grip.append(el('span', 'obr-version', VERSION));
     grip.addEventListener('pointerdown', movePanel);
-    const head = el('div', 'obr-head', open && button('‹', () => openRoute(null), '', t.back), grip,
-      open && button('👁', () => { view.line = !view.line; render(); }, view.line ? 'on' : '', t.map),
-      button(frame.collapsed ? '▸' : '▾', () => { frame.collapsed = !frame.collapsed; saveFrame(); render(); }, '', frame.collapsed ? t.expand : t.collapse));
+    const head = el('div', `obr-head${open ? ' sub' : ''}`, open && iconButton('back', t.back, () => openRoute(null)), open && badge(open.route.relation.tags), grip,
+      iconButton(frame.collapsed ? 'right' : 'down', frame.collapsed ? t.expand : t.collapse, () => { frame.collapsed = !frame.collapsed; saveFrame(); render(); }));
+    if (open) paint(panel, open.route.relation.tags);
     /** @type {Array<HTMLElement | null>} */ const parts = [head, renderAlert()];
     scroller = null;
     if (!frame.collapsed) {
       scroller = el('div', 'obr-scroll');
-      scroller.dataset.kind = open ? `${view.id} ${view.tab}` : 'list';
-      if (open) { parts.push(renderTop(), scroller, renderFoot()); ({ ways: renderWays, halts: renderHalts, checks: renderChecks, compare: renderCompare })[view.tab](scroller); }
-      else { const notice = renderList(scroller); parts.push(notice, scroller); }
+      scroller.dataset.kind = open ? `${view.id} ${view.tab}` : `list ${view.mode}`;
+      if (open) { parts.push(renderTop(), renderTabs(), scroller, renderFoot()); ({ ways: renderWays, halts: renderHalts, checks: renderChecks, compare: renderCompare })[view.tab](scroller); }
+      else parts.push(...renderList(scroller), scroller);
     }
     panel.replaceChildren(.../** @type {HTMLElement[]} */ (parts.filter(Boolean)));
     if (scroller && scroller.dataset.kind === kind) scroller.scrollTop = scrolled;
+    if (before && !panel.contains(document.activeElement)) /** @type {HTMLElement | undefined} */ ([...panel.querySelectorAll('button, a, input, [tabindex]')].find((node) => labelOf(node) === before))?.focus({ preventScroll: true });
     placePanel();
     draw();
   }
+  /** What a control is called, to find it again after drawing anew. @param {Element | null} node */
+  const labelOf = (node) => (node ? node.getAttribute('aria-label') || node.textContent || '' : '');
 
   /** @type {WeakMap<Route, { halts: Halt[], stops: any[] }>} */ const knownHalts = new WeakMap();
   /** Halts of a route; worked out again only when a way or stop is another one. @param {Route} route @returns {Halt[]} */
@@ -2968,67 +2626,139 @@
   /** Relations that may be masters, and all routes; the same for every route of the list. */
   let family = { of: /** @type {Relation[] | null} */ (null), masters: /** @type {Relation[]} */ ([]), routes: /** @type {Relation[]} */ ([]) };
 
+  /** Findings that count; mere information does not. @param {Finding[]} list */
+  const heavy = (list) => list.filter((f) => f.level !== 'info').length;
+
   /** @param {Route} route @returns {Mark[]} */
   function marksOf(route) {
     const { relation, analysis, road } = route, missing = route.missing > 0, gaps = analysis.gaps.length, checks = open?.route === route ? open.checks : null;
     const halts = missing ? [] : haltsFor(route), all = allRelations();
     if (family.of !== all) family = { of: all, masters: all.filter((r) => r.tags.type === 'route_master'), routes: all.filter((r) => isRoute(r.tags)) };
     const master = (checks?.master ?? masterFindings(relation, family.masters, family.routes).findings).length, far = halts.filter((h) => h.far).length;
-    const near = checks ? checks.sites.reduce((sum, one) => sum + hintsOf(one), 0) : 0;
-    if (route.old) return marksForNet({ net: analysis.net ?? null, missing, far, tags: tagFindings(relation.tags, relation.members, null, false).length, master, near });
+    const near = checks ? checks.sites.reduce((sum, one) => sum + hintsOf(one), 0) : 0, more = checks ? heavy(checks.more) : 0;
+    if (route.old) return marksForNet({ net: analysis.net ?? null, missing, far, tags: tagFindings(relation.tags, relation.members, null, false).length, master, near, more });
     const inOrder = halts.length > 1 && !halts.some((h) => h.misplaced), whole = !missing && !gaps;
-    const ends = whole && inOrder ? { first: halts[0].name, last: halts[halts.length - 1].name } : null;
+    const ends = whole && inOrder ? { first: halts[0].name, last: halts[halts.length - 1].name, names: endNames(halts) } : null;
     return marksFor({
-      gaps, wrong: analysis.wrong.length, road, missing, stops: halts.length,
+      gaps, wrong: analysis.wrong.length, road: !!road, missing, stops: halts.length,
       misplaced: gaps ? 0 : halts.filter((h) => h.misplaced).length, far,
       tags: (checks?.tags ?? tagFindings(relation.tags, relation.members, ends, whole)).length,
       master,
       turns: checks && road ? { bans: checks.bans.length, blind: checks.blind } : null,
-      lacking: checks?.halts.length ?? 0, near,
+      near, more,
     });
   }
 
-  /** @param {Route} route @param {boolean} [jump]  Marks lead to their tab */
-  function stateTags(route, jump = false) {
-    const t = text(), { relation: { id, tags, members } } = route, scheme = schemeOf(tags, members);
-    const harm = damage(route), marks = marksOf(route);
-    return [
-      Object.assign(el('span', `obr-tag${scheme === 'old' ? ' tagged-old' : ''}`, t.scheme[scheme]), { title: t.schemeTip[scheme] }),
-      route.roleless.size > 0 && el('span', 'obr-tag warn', t.noRole(route.roleless.size)),
-      ...marks.map(({ key, state, count }) => {
-        const label = `${{ good: '✓', bad: '✗', warn: '!', open: '–' }[state]} ${count ? t.markBad[key](count) : t.mark[key]}`, title = state === 'open' ? t.markOpen(key === 'direction' && !route.road) : t.markTip[key];
-        if (jump) return button(label, () => { view.tab = key === 'way' || key === 'direction' || key === 'net' || key === 'reach' ? 'ways' : key === 'stops' || key === 'far' ? 'halts' : 'checks'; render(); }, `obr-tag ${state}`, title);
-        return Object.assign(el('span', `obr-tag ${state}`, label), { title });
-      }),
-      route.missing > 0 && !route.old && !marks.some((m) => m.state === 'bad') && el('span', 'obr-tag', t.okSoFar),
-      harm && harm.errors > 0 && el('span', 'obr-tag bad', t.fresh),
-      harm?.start && el('span', 'obr-tag bad', t.lostStart), harm?.end && el('span', 'obr-tag bad', t.lostEnd),
-      route.missing > 0 && el('span', 'obr-tag warn', loading.has(id) ? t.loading : t.missing(route.missing, members.length)),
-    ];
+  /** Tab in which a mark is explained. @param {Mark['key']} key @returns {typeof view.tab} */
+  const tabOf = (key) => (key === 'way' || key === 'direction' || key === 'net' || key === 'reach' ? 'ways' : key === 'stops' || key === 'far' ? 'halts' : 'checks');
+
+  /** The state of a route in one sign and as few words as possible. @param {Route} route */
+  function statusOf(route) {
+    const t = text(), harm = damage(route), marks = marksOf(route);
+    const bad = [harm?.start && t.lostStart, harm?.end && t.lostEnd, ...marks.filter((m) => m.state === 'bad').map((m) => t.markBad[m.key](m.count)), harm && harm.errors > 0 && t.fresh].filter(Boolean);
+    const warn = [route.roleless.size > 0 && t.noRole(route.roleless.size), ...marks.filter((m) => m.state === 'warn').map((m) => t.markBad[m.key](m.count))].filter(Boolean);
+    return { state: /** @type {'bad' | 'part' | 'warn' | 'good'} */ (bad.length ? 'bad' : route.missing ? 'part' : warn.length ? 'warn' : 'good'), bad: bad.join(', '), warn: warn.join(', ') };
   }
 
-  /** The list of routes. @param {HTMLElement} into @returns {HTMLElement | null} */
+  /** Which scheme a route follows. @param {Route} route */
+  function schemeTag({ relation: { tags, members } }) {
+    const t = text(), scheme = schemeOf(tags, members);
+    return Object.assign(el('span', `obr-tag${scheme === 'old' ? ' tagged-old' : ''}`, t.schemeShort[scheme]), { title: `${t.scheme[scheme]}. ${t.schemeTip[scheme]}` });
+  }
+
+  /** What is wrong with a route, each leading to its tab. @param {Route} route @param {boolean} [jump] @returns {HTMLElement[]} */
+  function stateTags(route, jump = false) {
+    // In an opened route the tabs count the hints; only errors are spelled out above them.
+    const t = text(), harm = damage(route), marks = marksOf(route).filter((m) => m.count && (!jump || m.state === 'bad')), hints = jump && marksOf(route).some((m) => m.count);
+    /** @type {HTMLElement[]} */ const list = [];
+    /** @param {'bad' | 'warn' | 'good'} state @param {string} words @param {typeof view.tab} [tab] @param {string} [tip] */
+    const add = (state, words, tab, tip = '') => {
+      const node = jump && tab ? button('', () => { view.tab = tab; render(); }, `obr-tag ${state}`) : el('span', `obr-tag ${state}`);
+      node.append(icon(state), words);
+      node.title = tip;
+      list.push(node);
+    };
+    if (harm?.start) add('bad', t.lostStart);
+    if (harm?.end) add('bad', t.lostEnd);
+    if (harm && harm.errors > 0) add('bad', t.fresh);
+    for (const { key, state, count } of [...marks].sort((a, b) => Number(b.state === 'bad') - Number(a.state === 'bad'))) add(state === 'bad' ? 'bad' : 'warn', t.markBad[key](count), tabOf(key), t.markTip[key]);
+    if (route.roleless.size) add('warn', t.noRole(route.roleless.size));
+    if (!list.length && !hints && !route.missing) add('good', t.allFine);
+    return list;
+  }
+
+  /** The list of routes, one kind of transport at a time. @param {HTMLElement} into @returns {HTMLElement[]}   What stands above it */
   function renderList(into) {
-    const t = text(), groups = listRoutes(), { sites } = focused();
-    if (sites.length) into.append(...renderOther(sites));
-    for (const { title, routes } of groups) {
-      into.append(el('div', 'obr-title', title));
-      const partial = routes.filter((r) => r.missing && !loading.has(r.relation.id)).map((r) => r.relation.id);
-      if (partial.length > 1 && !batch) into.append(el('div', 'obr-line', button(t.loadAll(partial.length), () => { loadRoutes(partial); })));
-      for (const route of routes) {
-        const { id, tags } = route.relation;
-        const card = el('div', 'obr-card', el('span', 'obr-ref', tags.ref || '–'), el('div', 'obr-main', el('div', '', tags.name || `${tags.from || ''} → ${tags.to || ''}`), ...stateTags(route)));
-        if (route.missing && !loading.has(id)) card.append(button(t.loadShort, () => loadRoute(id)));
-        into.append(clickable(card, () => openRoute(id)));
-      }
+    const t = text(), groups = listRoutes(), { sites } = focused(), all = groups.flatMap((g) => g.routes);
+    const kindOfRoute = (/** @type {Route} */ r) => classOf(r.relation.tags.route), present = CLASSES.filter((c) => all.some((r) => kindOfRoute(r) === c.key));
+    // Selecting something in iD leads to the routes there, whatever tab was open.
+    const chosen = context.selectedIDs().join(), here = groups.find((g) => g.key === 'here')?.routes ?? [];
+    if (chosen !== view.seen) {
+      view.seen = chosen;
+      if (here.length && !here.some((r) => kindOfRoute(r) === view.mode)) view.mode = kindOfRoute(here[0]);
     }
-    if (!groups.length) into.append(el('div', 'obr-title', t.none));
-    const top = el('div', 'obr-top');
-    const near = groups.filter((g) => g.title !== t.others).flatMap((g) => g.routes);
-    const worse = near.filter(isWorse).length;
-    if (view.saving && worse) top.append(el('div', 'obr-box bad', t.beforeSave(worse)));
+    // A kind that is not loaded just now keeps its tab for later.
+    const mode = present.some((c) => c.key === view.mode) ? view.mode : present[0]?.key;
+    if (sites.length) into.append(...renderOther(sites));
+    const many = all.filter((r) => kindOfRoute(r) === mode).length > SEARCHED;
+    if (!many) view.filter = '';
+    if (many) into.append(renderSearch(into));
+    for (const { title, routes } of groups) {
+      const mine = routes.filter((r) => kindOfRoute(r) === mode);
+      if (!mine.length) continue;
+      const partial = mine.filter((r) => r.missing && !loading.has(r.relation.id)).map((r) => r.relation.id);
+      const more = partial.length > 1 && !batch && button(t.loadAll(partial.length), () => { loadRoutes(partial); }, '', t.loadAllTip(partial.length));
+      if (more) more.prepend(icon('load'));
+      into.append(el('div', 'obr-title', el('span', 'obr-main', title), more));
+      // All directions and variants of a line stand together behind its number.
+      /** @type {Map<string, Route[]>} */ const lines = new Map();
+      for (const route of mine) { const { ref = '', network = '' } = route.relation.tags, key = ref ? `${ref} ${network}` : route.relation.id; lines.set(key, [...lines.get(key) ?? [], route]); }
+      for (const list of lines.values()) into.append(el('div', 'obr-family', badge(list[0].relation.tags), el('div', 'obr-lines', ...list.map(renderCard))));
+    }
+    if (!all.length) into.append(el('div', 'obr-list', el('div', 'obr-box', t.none)));
+    applyFilter(into);
+    const top = el('div', 'obr-top'), worse = all.filter(isWorse).length;
+    if (view.saving && worse) top.append(el('div', 'obr-box bad', saying('bad', t.beforeSave(worse))));
     top.append(...batchBox());
-    return top.childElementCount ? top : null;
+    const bar = present.length > 0 && tabBar(present.map(({ key }) => {
+      const own = all.filter((r) => kindOfRoute(r) === key), broken = own.filter((r) => isWorse(r) || errorsOf(r.analysis)).length;
+      return { key, label: t.kinds[/** @type {'bus'} */ (key)], icon: key, count: own.length, state: broken ? 'bad' : '', pin: String(broken), title: broken ? t.withErrors(broken) : '' };
+    }), mode ?? '', (key) => { view.mode = frame.mode = key; view.filter = ''; saveFrame(); render(); });
+    return [top.childElementCount > 0 && top, bar].filter((x) => !!x);
+  }
+
+  /** With more routes than this in a tab there is a field to search them. */
+  const SEARCHED = 12;
+  /** @param {HTMLElement} into */
+  function renderSearch(into) {
+    const t = text(), field = /** @type {HTMLInputElement} */ (el('input', 'obr-find-line'));
+    field.type = 'search';
+    field.value = view.filter;
+    field.placeholder = t.search;
+    field.setAttribute('aria-label', t.search);
+    // Only hides what does not fit: drawing anew would take the cursor out of the field.
+    field.addEventListener('input', () => { view.filter = field.value; applyFilter(into); });
+    const box = el('label', 'obr-search', field);
+    box.prepend(icon('search'));
+    return box;
+  }
+  /** Hides the routes whose number, name or operator does not contain all words typed. @param {HTMLElement} into */
+  function applyFilter(into) {
+    const words = view.filter.toLowerCase().split(/\s+/).filter(Boolean);
+    for (const card of /** @type {NodeListOf<HTMLElement>} */ (into.querySelectorAll('.obr-card'))) card.hidden = !words.every((w) => card.dataset.words?.includes(w));
+    for (const line of /** @type {NodeListOf<HTMLElement>} */ (into.querySelectorAll('.obr-family'))) line.hidden = !line.querySelector('.obr-card:not([hidden])');
+  }
+
+  /** One direction or variant in the list. @param {Route} route */
+  function renderCard(route) {
+    const t = text(), { id, tags, members } = route.relation, { state, bad, warn } = statusOf(route), busy = loading.has(id);
+    const card = el('div', 'obr-card', el('div', 'obr-main', shortName(tags) || id,
+      bad && el('div', 'obr-why bad', bad), warn && el('div', 'obr-why warn', warn),
+      route.missing > 0 && el('div', 'obr-muted', busy ? t.loading : t.loadedPart(members.length - route.missing, members.length))), schemeOf(tags, members) !== 'new' && schemeTag(route));
+    card.title = tags.name || '';
+    card.dataset.words = [tags.ref, tags.name, tags.from, tags.to, tags.via, tags.operator, tags.network].join(' ').toLowerCase();
+    if (state !== 'part' || busy) { const sign = el('span', '', ''); sign.append(icon(state)); sign.title = state === 'good' ? t.allFine : ''; card.append(sign); } else card.append(iconButton('load', t.loadShort, () => loadRoute(id)));
+    return clickable(card, () => openRoute(id));
   }
 
   /** Loading several routes: confirmation, progress, what is left. @returns {HTMLElement[]} */
@@ -3046,29 +2776,36 @@
     return batchNote ? [el('div', 'obr-box warn', batchNote)] : [];
   }
 
-  /** Above the list: state, loading, suggestions, tabs. */
+  /** Above the list: kind of route, state, loading, suggestions. */
   function renderTop() {
     const t = text(), top = el('div', 'obr-top');
     if (!open) return top;
-    const { route, ideas, halts, checks } = open, { id, members } = route.relation;
+    const { route, ideas, halts } = open, { id, members, tags: own } = route.relation;
     const misplaced = halts.filter((h) => h.misplaced).length;
-    top.append(el('div', '', ...stateTags(route, true)), ...batchBox());
-    top.append(el('div', 'obr-line',
-      button(t.whole, () => showOnMap(pointsOf(route.items), true), '', t.wholeTip),
-      button(t.select, () => context.enter(iD.modeSelect(context, [id])), '', t.selectTip),
-      errorsOf(route.analysis) > 0 && button(t.next, nextError)));
+    const mode = el('span', 'obr-main obr-muted', t.modes[/** @type {'bus'} */ (own.route)] ?? own.route, own.network && ` · ${own.network}`);
+    mode.title = [own.operator, own.network].filter(Boolean).join(' · ');
+    top.append(el('div', 'obr-line', icon(classOf(own.route)), mode, schemeTag(route),
+      errorsOf(route.analysis) > 0 && iconButton('next', t.next, nextError), iconButton('whole', t.wholeTip, () => showOnMap(pointsOf(route.items), true)), iconButton('edit', t.selectTip, () => context.enter(iD.modeSelect(context, [id]))),
+      iconButton(view.line ? 'eye' : 'hidden', t.map, () => { view.line = !view.line; render(); }, view.line ? 'on' : '')));
+    const chips = stateTags(route, true);
+    if (chips.length) top.append(el('div', 'obr-line', ...chips));
+    top.append(...batchBox());
     const harm = damage(route);
-    if (harm?.start || harm?.end) top.append(el('div', 'obr-box bad', t.lostWhy));
+    if (harm?.start || harm?.end) top.append(el('div', 'obr-box bad', saying('bad', t.lostWhy)));
     if (route.missing) {
-      const go = button(loading.has(id) ? t.loading : t.load, () => { loadRoute(id); }, 'main');
+      const go = button(loading.has(id) ? t.loading : t.load, () => { loadRoute(id); }, 'main'), bar = el('div', 'obr-bar', el('i', ''));
+      go.prepend(icon('load'));
       go.disabled = loading.has(id);
-      top.append(el('div', 'obr-box warn', el('b', '', t.missing(route.missing, members.length)), t.missingWhy, failed.has(id) && el('b', '', t.loadFailed), el('div', 'obr-line', go)));
+      bar.style.setProperty('--part', `${Math.round(100 * (1 - route.missing / members.length))}%`);
+      const box = el('div', 'obr-box', el('div', 'obr-line', el('div', 'obr-main', t.missing(route.missing, members.length)), go), bar, failed.has(id) && saying('bad', t.loadFailed));
+      box.title = t.missingWhy;
+      top.append(box);
     } else if (route.old) top.append(renderNet());
     else {
       const list = el('div', 'obr-ideas');
       // Each suggestion builds on the one before, so only the first can be applied on its own.
       if (ideas.length) list.append(renderIdea(ideas[0]));
-      else if (errorsOf(route.analysis)) list.append(el('div', 'obr-box', t.noIdea));
+      else if (errorsOf(route.analysis)) list.append(el('div', 'obr-box', saying('info', t.noIdea)));
       const safe = ideas.findIndex((x) => x.kind !== 'move' || !x.unique);
       const sure = safe < 0 ? ideas.length : safe;
       if (sure > 1) list.append(button(t.applyAll(sure), () => {
@@ -3077,24 +2814,39 @@
       }));
       if (route.roleless.size) {
         const names = [...new Set([...route.roleless].map((m) => context.graph().entity(m.id).tags.name || m.id))].join(', ');
-        list.prepend(el('div', 'obr-box good', t.roleless(route.roleless.size, names), el('div', 'obr-line',
-          button(t.show, () => showOnMap([...route.roleless].flatMap((m) => { const e = context.graph().entity(m.id); return e.loc ? [e.loc] : lineOf(e); }))), button(t.apply, applyRoles, 'main'))));
+        list.prepend(el('div', 'obr-box warn', saying('halts', t.roleless(route.roleless.size, names)), el('div', 'obr-line',
+          iconButton('target', t.show, () => showOnMap([...route.roleless].flatMap((m) => { const e = context.graph().entity(m.id); return e.loc ? [e.loc] : lineOf(e); }))), button(t.apply, applyRoles, 'main'))));
       }
       const front = stopsFirst(members);
-      if (front) list.append(el('div', 'obr-box', t.stopsFirst, el('div', 'obr-line', button(t.apply, () => { if (edit(route.relation, { members: front }, t.nHalts(refOf(route.relation)))) refresh(); }, 'main'))));
-      if (misplaced && !route.analysis.gaps.length) list.append(el('div', 'obr-box', t.sortHalts(misplaced), el('div', 'obr-line',
-        button(t.show, () => { view.tab = 'halts'; render(); }), button(t.apply, () => applyHalts(sortedHalts(halts)), 'main'))));
+      if (front) list.append(el('div', 'obr-box warn', saying('move', t.stopsFirst), el('div', 'obr-line', button(t.apply, () => { if (edit(route.relation, { members: front }, t.nHalts(refOf(route.relation)))) refresh(); }, 'main'))));
+      const order = orderOf(halts, sideFor(route).sure);
+      if (order === 'backwards' && !route.analysis.gaps.length) list.append(el('div', 'obr-box bad', ...WORDS[settings.lang === 'de' ? 'de' : 'en'].backwards().map((x) => el('div', '', x)), el('div', 'obr-line',
+        analyse([...route.items].reverse(), route.road).cost <= route.analysis.cost && button(t.turnWays, () => applyOrder([...route.items].reverse(), t.nWays(refOf(route.relation)), new Set()), 'main'), ruleLink('H04'))));
+      else if (misplaced && !route.analysis.gaps.length) list.append(el('div', 'obr-box bad', saying('move', order === 'apart' ? t.joinHalts(misplaced) : t.sortHalts(misplaced)), el('div', 'obr-line',
+        button(t.halts, () => { view.tab = 'halts'; render(); }), button(t.apply, () => applyHalts(sortedHalts(halts)), 'main'))));
       const chosen = context.selectedIDs().length === 1 && context.graph().hasEntity(context.selectedIDs()[0]);
-      if (chosen?.type === 'way' && (route.road ? chosen.tags.highway : chosen.tags.railway) && !members.some((m) => m.id === chosen.id)) {
+      if (chosen?.type === 'way' && (route.road ? chosen.tags.highway : !unfit(chosen.tags, route.relation.tags.route)) && !members.some((m) => m.id === chosen.id)) {
         const item = { key: route.items.length, member: { id: chosen.id, type: 'way', role: '' }, way: chosen };
         list.append(button(t.insert(nameOf(item)), () => applyOrder(placeNew(route.items, item, route.road).order, t.nWays(refOf(route.relation)), new Set([item.key]))));
       }
       if (list.childElementCount) top.append(list);
     }
-    const tab = (/** @type {typeof view.tab} */ name, /** @type {string} */ label) => button(label, () => { view.tab = name; render(); }, view.tab === name ? 'on' : '');
-    top.append(el('div', 'obr-line', tab('ways', `${t.ways} (${route.items.length})`), tab('halts', `${t.halts} (${halts.length})`),
-      tab('checks', `${t.checks} (${checks.bans.length + checks.tags.length + checks.master.length + checks.halts.length + checks.sites.reduce((sum, s) => sum + hintsOf(s), 0)})`), tab('compare', t.compare)));
     return top;
+  }
+
+  /** The parts of an opened route, each with the state of what it is about. */
+  function renderTabs() {
+    const t = text();
+    if (!open) return null;
+    const { route, halts, checks } = open, marks = marksOf(route);
+    const found = checks.bans.length + checks.tags.length + checks.master.length + checks.more.length + checks.sites.reduce((sum, s) => sum + hintsOf(s), 0);
+    /** @param {typeof view.tab} tab */
+    const stateFor = (tab) => {
+      const own = marks.filter((m) => m.count && tabOf(m.key) === tab), bad = own.filter((m) => m.state === 'bad'), count = (bad.length ? bad : own).reduce((sum, m) => sum + m.count, 0);
+      return { state: /** @type {'bad' | 'warn' | ''} */ (bad.length ? 'bad' : own.length ? 'warn' : ''), pin: String(count), title: own.map((m) => t.markBad[m.key](m.count)).join(', ') };
+    };
+    return tabBar([{ key: 'ways', label: t.ways, icon: 'ways', count: route.items.length, ...stateFor('ways') }, { key: 'halts', label: t.halts, icon: 'halts', count: halts.length, ...stateFor('halts') },
+      { key: 'checks', label: t.checks, icon: 'checks', ...stateFor('checks'), count: stateFor('checks').state ? undefined : found }, { key: 'compare', label: t.compare, icon: 'compare' }], view.tab, (key) => { view.tab = /** @type {typeof view.tab} */ (key); render(); });
   }
 
   /** Older scheme: what is wrong with the network of ways. */
@@ -3102,17 +2854,17 @@
     const t = text(), list = el('div', 'obr-ideas');
     if (!open) return list;
     const { route, ideas } = open, { items, analysis } = route;
-    list.append(el('div', 'obr-muted', t.netWhy), settings.convert
+    list.append(saying('info', t.netWhy), settings.convert
       ? el('div', 'obr-line', button(t.convert, () => { frame.collapsed = true; helper?.begin(route.relation); render(); }, 'main', t.convertTip), el('span', 'obr-tag warn', t.trial))
       : el('div', 'obr-muted', t.convertOff));
     for (const { kind, at } of analysis.net?.problems ?? []) {
       const ways = at.map((i) => items[i]);
       list.append(el('div', `obr-box ${kind === 'apart' ? 'bad' : 'warn'}`, el('div', '', t.problem[kind](ways.length, namesOf(ways))), kind !== 'apart' && el('div', 'obr-muted', t.problemWhy),
-        el('div', 'obr-line', button(t.show, () => { view.tab = 'ways'; view.picked = new Set(ways.map((x) => x.key)); showOnMap(pointsOf(ways)); render(); reveal(at[0]); }))));
+        el('div', 'obr-line', iconButton('target', t.show, () => { view.tab = 'ways'; view.picked = new Set(ways.map((x) => x.key)); showOnMap(pointsOf(ways)); render(); reveal(at[0]); }))));
     }
     if (ideas.length) list.append(renderIdea(ideas[0]));
     const chosen = context.selectedIDs().length === 1 && context.graph().hasEntity(context.selectedIDs()[0]);
-    if (chosen?.type === 'way' && (route.road ? chosen.tags.highway : chosen.tags.railway) && !items.some((x) => x.member.id === chosen.id)) {
+    if (chosen?.type === 'way' && (route.road ? chosen.tags.highway : !unfit(chosen.tags, route.relation.tags.route)) && !items.some((x) => x.member.id === chosen.id)) {
       const item = { key: items.length, member: { id: chosen.id, type: 'way', role: '' }, way: chosen };
       list.append(button(t.insert(nameOf(item)), () => applyOrder([...items, item], t.nWays(refOf(route.relation)), new Set([item.key]))));
     }
@@ -3128,10 +2880,9 @@
     const where = before ? t.behind(nameOf(before)) + (section?.halt?.name ? t.near(section.halt.name) : '') : t.atStart;
     const words = idea.kind === 'move' ? t.sMove(items.length, namesOf(items), where) : idea.kind === 'add' ? t.sAdd(items.length, namesOf(items), where)
       : idea.kind === 'replace' ? t.sReplace(items.length, namesOf(items), idea.removed.length) : t.sRemove(idea.removed.length, namesOf(idea.removed));
-    return el('div', `obr-box${idea.unique && idea.kind === 'move' ? ' good' : ''}`,
-      el('div', '', el('b', '', `${t.suggestion}: `), words),
-      el('div', 'obr-muted', `${t.then(stateText(idea.after))} · ${idea.unique && idea.kind === 'move' ? t.unique : t.check}`),
-      el('div', 'obr-line', button(t.show, () => {
+    return el('div', `obr-box ${idea.unique && idea.kind === 'move' ? 'good' : 'warn'}`,
+      saying(idea.kind, words),
+      el('div', 'obr-line', el('div', 'obr-main obr-muted', `${t.then(stateText(idea.after))} · ${idea.unique && idea.kind === 'move' ? t.unique : t.check}`), iconButton('target', t.show, () => {
         view.picked = new Set([...idea.moved, ...idea.removed].map((x) => x.key));
         showOnMap(pointsOf([...items, ...idea.removed]));
         render();
@@ -3178,10 +2929,10 @@
     for (const s of sectionsOf()) {
       const shown = isOpen(s), count = s.to - s.from;
       const errors = [...analysis.gaps, ...analysis.wrong].filter((i) => i >= s.from && i < s.to).length;
-      const head = el('div', 'obr-halt', el('span', `obr-dot${s.halt && haltIsBad(s.halt) ? ' bad' : ''}`, s.halt ? String(s.number) : '•'),
+      const head = el('div', `obr-halt${s.to === items.length && !shown ? ' last' : ''}`, el('span', `obr-dot${s.halt && haltIsBad(s.halt) ? ' bad' : ''}`, s.halt ? String(s.number) : '•'),
         el('div', 'obr-main', el('b', '', s.halt ? s.halt.name || t.unnamed : route.old ? t.allWays : t.start), ' ', el('span', 'obr-muted', count ? t.waysCount(count) : ''),
           s.halt?.misplaced && !analysis.gaps.length && !route.missing && el('span', 'obr-tag bad', t.listed(s.number))),
-        errors > 0 && el('span', 'obr-tag bad', '!'), count > 0 && el('span', 'obr-muted', shown ? '▾' : '▸'));
+        errors > 0 && icon('bad'), count > 0 && icon(shown ? 'down' : 'right'));
       Object.assign(head.dataset, { at: s.from, end: shown ? s.from : s.to, section: s.id });
       into.append(clickable(head, () => { if (count) { view.open.set(s.id, !shown); render(); } }));
       if (!shown) continue;
@@ -3197,7 +2948,7 @@
       const midway = items[i - 1].way && items[i].way && items[i - 1].way?.nodes.some((n) => items[i].way?.nodes.includes(n));
       const pick = (/** @type {Run | undefined} */ r, /** @type {(n: number) => string} */ label) => r && r.to - r.from < SHORT_RUN && !route.missing
         && button(label(r.to - r.from + 1), () => { view.picked = new Set(items.slice(r.from, r.to + 1).map((x) => x.key)); showOnMap(pointsOf(items.slice(r.from, r.to + 1))); render(); });
-      const row = el('div', 'obr-gap', el('b', '', `✕ ${t.gap}`), a && b ? t.apart(Math.round(distance(a, b))) : '', midway ? t.midway : '',
+      const row = el('div', 'obr-gap', icon('bad'), el('b', '', t.gap), a && b ? t.apart(Math.round(distance(a, b))) : '', midway ? t.midway : '',
         view.picked.size > 0 ? button(t.here, () => movePicked(i), 'main') : null, !view.picked.size && pick(above, t.pickAbove), !view.picked.size && pick(below, t.pickBelow));
       Object.assign(row.dataset, { at: i, end: i });
       return row;
@@ -3208,7 +2959,7 @@
       const single = allowed && allowed.forward !== allowed.backward;
       const row = el('div', ['obr-row', stray.has(i) && 'stray', pass.wrong && 'wrong', !x.way && 'unknown', view.picked.has(x.key) && 'picked', current.has(x.member.id) && 'current'].filter(Boolean).join(' '),
         el('span', 'obr-num', String(i + 1)), el('div', 'obr-main', nameOf(x), pass.wrong && el('span', 'obr-tag bad', t.against), x.member.role && el('span', 'obr-tag', x.member.role)),
-        single && !pass.wrong && Object.assign(el('span', 'obr-muted', '➔'), { title: t.oneway }), el('span', 'obr-muted', x.way ? `${Math.round(lengthOf(x.way))} m` : ''));
+        single && !pass.wrong && Object.assign(el('span', 'obr-muted', '→'), { title: t.oneway }), el('span', 'obr-muted', x.way ? `${Math.round(lengthOf(x.way))} m` : ''));
       row.title = x.member.id;
       Object.assign(row.dataset, { at: i, end: i + 1 });
       clickable(row, (event) => pickWay(x.key, event));
@@ -3235,7 +2986,7 @@
   /** A stop that is selected in iD but not part of the opened route. @param {Site[]} sites */
   function renderOther(sites) {
     const t = text();
-    return [el('div', 'obr-title', t.siteOther, sites.length > 1 && `. ${t.siteMany}`), ...sites.slice(0, 12).flatMap((s) => [el('div', 'obr-place', el('b', '', s.side.name || t.unnamed)), renderSite(s)])];
+    return [el('div', 'obr-title', t.siteOther, sites.length > 1 && `. ${t.siteMany}`), ...sites.slice(0, 12).flatMap((s) => [el('div', 'obr-place', el('b', '', s.side.name || t.unnamed)), Object.assign(renderSite(s), { className: 'obr-site free' })])];
   }
 
   /** The halts in the order of the member list. @param {HTMLElement} into */
@@ -3247,13 +2998,17 @@
     halts.forEach((halt, i) => {
       const bad = haltIsBad(halt);
       const right = bad && halt.misplaced ? sortedHalts(halts).indexOf(halt) : -1;
-      const row = el('div', 'obr-halt drag', el('span', `obr-dot${bad ? ' bad' : ''}`, String(i + 1)),
-        el('div', 'obr-main', el('b', '', halt.name || t.unnamed), ' ', el('span', 'obr-muted', halt.members.map((m) => (kindOf(m.role) === 'stop' ? t.stop : t.platform)).join(' + ')),
+      const shown = active.includes(i) && !dragging, kinds = el('span', 'obr-kinds');
+      for (const m of halt.members) kinds.append(icon(kindOf(m.role) === 'stop' ? 'stop' : 'platform'));
+      kinds.title = halt.members.map((m) => (kindOf(m.role) === 'stop' ? t.stop : t.platform)).join(' + ');
+      const row = el('div', `obr-halt drag${shown ? ' open' : ''}${i === halts.length - 1 ? ' last' : ''}`, el('span', `obr-dot${bad ? ' bad' : ''}`, String(i + 1)),
+        el('div', 'obr-main', el('b', '', halt.name || t.unnamed), ' ',
           bad && halt.far && el('span', 'obr-tag warn', t.far), right >= 0 && el('span', 'obr-tag bad', `→ ${right + 1}`)));
       Object.assign(row.dataset, { at: i, end: i + 1 });
-      const site = checks.sites[i], hints = hintsOf(site), shown = active.includes(i) && !dragging;
-      if (hints) row.append(el('span', 'obr-tag warn', '!'));
-      row.append(el('span', 'obr-muted', shown ? '▾' : '▸'));
+      const site = checks.sites[i], hints = hintsOf(site);
+      row.append(kinds);
+      if (hints) row.append(icon('warn'));
+      row.append(icon(shown ? 'down' : 'right'));
       row.setAttribute('aria-expanded', String(shown));
       clickable(row, () => {
         const id = (halt.members.find((m) => kindOf(m.role) === 'platform') ?? halt.members[0]).id, e = context.graph().hasEntity(id);
@@ -3264,7 +3019,7 @@
       });
       if (!route.missing) row.addEventListener('pointerdown', (event) => startDrag(event, i));
       into.append(row);
-      if (shown) into.append(site ? renderSite(site) : el('div', 'obr-site', t.uSites(1)));
+      if (shown) { const box = site ? renderSite(site) : el('div', 'obr-site', t.uSites(1)); if (i === halts.length - 1) box.classList.add('last'); into.append(box); }
     });
   }
 
@@ -3315,7 +3070,7 @@
       const kind = e.links.length ? e.links.find((l) => l.certainty === 'sure')?.certainty ?? e.links[0].certainty : 'tagged';
       const near = e.links.length && e.how !== 'whole' ? ` (${Math.round(Math.min(...e.links.map((l) => l.distance)))} m)` : '', tip = `${t.how[e.how]}${near}`;
       if (!e.links.length) { const tag = el('span', `obr-tag ${kind}`, name); tag.title = tip; return tag; }
-      const chip = button(name, () => select(e.links[0].thing.id), `obr-tag ${kind}`, `${name}: ${tip}. ${t.openThing}`);
+      const chip = button(name, () => select(e.links[0].thing.id), `obr-tag obr-site-tag ${kind}`, `${name}: ${tip}. ${t.openThing}`);
       return chip;
     }));
     // Without the map around the stop nothing can be called missing; its own tags are known all the same.
@@ -3330,53 +3085,99 @@
   /** Turn restrictions, tags, route master and missing stops. Nothing here is certain enough to be applied unseen. @param {HTMLElement} into */
   function renderChecks(into) {
     if (!open) return;
-    const t = text(), graph = context.graph(), { route: { relation, items, missing }, checks } = open, list = el('div', 'obr-list');
+    const t = text(), graph = context.graph(), { route: { relation, items, missing }, checks } = open, list = el('div', 'obr-list'), after = el('div', '');
     const titleOf = (/** @type {string} */ id) => { const r = graph.hasEntity(id); return r?.tags.name || [r?.tags.ref, r?.tags.from, r?.tags.to].filter(Boolean).join(' ') || id; };
-    /** @param {string} name @param {string} words @param {string} more @param {Array<HTMLElement | false | null>} buttons */
-    const box = (name, words, more, ...buttons) => list.append(el('div', `obr-box ${name}`, el('div', '', words), more && el('div', 'obr-muted', more), el('div', 'obr-line', ...buttons)));
+    /** @type {Array<{ rule: string, level: 'bad' | 'warn' | 'info' | 'part', words: string, more: Array<Node | string | null | undefined | false>, target: HTMLElement | null }>} */ const rows = [];
+    /** The first button stays in sight; the others and the reason show when the finding is opened. @param {string} rule @param {string} name @param {string} words @param {string} more @param {Array<HTMLElement | false | null>} buttons */
+    const box = (rule, name, words, more, ...buttons) => { rows.push({ rule, level: name === 'bad' ? 'bad' : name === 'info' ? 'info' : 'warn', words, more: [more && el('div', 'obr-muted', more), el('div', 'obr-line', ...buttons.slice(1), rule && ruleLink(rule))], target: buttons[0] || null }); };
 
     for (const ban of checks.bans) {
       const [, kind, turn] = /^(no|only)_(.+)$/.exec(ban.value) ?? [], words = t.turn[/** @type {keyof typeof t.turn} */ (turn)];
       const sentence = kind === 'no' ? t.banNo : t.banOnly;
-      box(ban.sometimes ? 'warn' : 'bad', sentence(nameOf(items[ban.at]), nameOf(items[ban.to]), words), [ban.sometimes && t.banTimed, t.banWhy].filter(Boolean).join(' '),
-        button(t.show, () => showOnMap(pointsOf(items.slice(ban.at, ban.to + 1)))), button(t.openBan, () => select(ban.id)));
+      box('W05', ban.sometimes ? 'warn' : 'bad', sentence(nameOf(items[ban.at]), nameOf(items[ban.to]), words), [ban.sometimes && t.banTimed, t.banWhy].filter(Boolean).join(' '),
+        iconButton('target', t.show, () => showOnMap(pointsOf(items.slice(ban.at, ban.to + 1)))), button(t.openBan, () => select(ban.id)));
     }
     for (const f of checks.tags) {
       const { change } = f, words = f.kind === 'fromDiffers' || f.kind === 'toDiffers' || f.kind === 'swapped' ? t[f.kind](f.value, f.halt) : t[f.kind];
-      box('', words, t.please, !!change && button(t.setTag(Object.entries(change).map(([k, v]) => `${k}=${v}`).join(', ')), () => applyTags(relation, change)));
+      box(f.kind === 'noVersion' ? 'T05' : f.kind === 'noFrom' || f.kind === 'noTo' ? 'T01' : 'T02', '', words, t.please, null, !!change && button(t.setTag(Object.entries(change).map(([k, v]) => `${k}=${v}`).join(', ')), () => applyTags(relation, change)));
     }
     for (const f of checks.master) {
       const master = 'master' in f ? graph.hasEntity(f.master) : null, openIt = !!master && button(t.openMaster, () => select(master.id));
       if (f.kind === 'tag') {
         const variant = graph.entity(f.route);
-        box('', t.mTag(f.key, f.own, f.value, f.route === relation.id ? t.mThis : `„${titleOf(f.route)}“`), t.please, button(t.mSet, () => applyTags(variant, { [f.key]: f.value })), openIt);
+        box('M01', '', t.mTag(f.key, f.own, f.value, f.route === relation.id ? t.mThis : `„${titleOf(f.route)}“`), t.please, null, button(t.mSet, () => applyTags(variant, { [f.key]: f.value })), openIt);
       } else if (f.kind === 'variant') {
-        box('', f.route === relation.id ? t.mSelf(titleOf(f.master)) : t.mVariant(titleOf(f.route)), t.please, button(t.mAdd, () => applyVariant(master, f.route)), f.route !== relation.id && button(t.openLine, () => openRoute(f.route)), openIt);
-      } else if (f.kind === 'noMaster') box('', t.mNone(f.routes.length), f.routes.map(titleOf).join(', '));
-      else box('', f.kind === 'noRef' ? t.mNoRef : t.mOneWay, t.please, openIt);
+        box('M03', '', f.route === relation.id ? t.mSelf(titleOf(f.master)) : t.mVariant(titleOf(f.route)), t.please, null, button(t.mAdd, () => applyVariant(master, f.route)), f.route !== relation.id && button(t.openLine, () => openRoute(f.route)), openIt);
+      } else if (f.kind === 'noMaster') box('M03', '', t.mNone(f.routes.length), f.routes.map(titleOf).join(', '));
+      else box('M03', '', f.kind === 'noRef' ? t.mNoRef : t.mOneWay, t.please, null, openIt);
     }
-    for (const halt of checks.halts) {
-      const what = halt.members.map((m) => (m.role === 'stop' ? t.stop : t.platform)).join(' + ');
-      box('', halt.extends ? t.hPart(what, halt.name || t.unnamed) : t.hNew(halt.name || t.unnamed), [halt.extends ? '' : t.hWhere(what, halt.after), halt.unsure && t.hSide, t.please].filter(Boolean).join(' '),
-        button(t.show, () => showOnMap(halt.points)), button(t.apply, () => applyNewHalt(halt)));
+    for (const f of checks.more) {
+      const [words, why] = wordsFor(f), points = [...pointsOf(f.at.map((i) => items[i])), ...f.ids.flatMap((id) => { const e = graph.hasEntity(id); return e ? shapeOf(e) : []; })], things = f.ids.filter((id) => graph.hasEntity(id));
+      box(f.rule, f.level === 'error' ? 'bad' : f.level === 'info' ? 'info' : '', words, [why, f.fix && t.please].filter(Boolean).join(' '), points.length > 0 && iconButton('target', t.show, () => showOnMap(points)),
+        ...things.slice(0, 4).map((id) => button(titleOf(id), () => select(id), '', t.openThing)), !!f.fix && button('tags' in f.fix ? t.setTag(Object.entries(f.fix.tags).map(([k, v]) => `${k}=${v}`).join(', ')) : t.apply, () => applyFinding(f)));
     }
     const goTo = (/** @type {Site} */ site) => { view.focus = site.side.platforms[0].id; view.chosen = true; view.tab = 'halts'; showOnMap(site.side.platforms.flatMap((p) => p.points)); render(); revealFocus(); };
     // A route may come by the same stop twice.
     const sites = /** @type {Site[]} */ ([...new Set(checks.sites)].filter(Boolean));
-    for (const site of sites) if (hintsOf(site)) list.append(el('div', 'obr-line', el('b', 'obr-main', site.side.name || t.unnamed), button(t.details, () => goTo(site))), ...siteBoxes(site, false));
+    for (const site of sites) if (hintsOf(site)) rows.push({ rule: '', level: 'warn', words: t.stopHints(site.side.name || t.unnamed, hintsOf(site)), more: siteBoxes(site, false), target: iconButton('halts', t.details, () => goTo(site)) });
     const bare = sites.filter((s) => s.area?.kind === 'none');
-    if (!list.childElementCount) list.append(el('div', `obr-box${missing || checks.notes.length ? '' : ' good'}`, t.noFindings));
-    if (bare.length) list.append(el('div', 'obr-muted', t.aNoneList(bare.length)), el('div', 'obr-line', ...bare.map((s) => button(s.side.name, () => goTo(s)))));
+    const clean = !rows.length;
+    if (bare.length) rows.push({ rule: 'S04', level: 'info', words: t.aNoneList(bare.length), more: [el('div', 'obr-line', ...bare.map((s) => button(s.side.name, () => goTo(s))))], target: null });
     if (checks.notes.length) {
       const { unloaded } = checks, busy = unloaded.some((id) => loading.has(id));
       const go = unloaded.length > 0 && button(busy ? t.loading : t.loadVariants, () => { loadRoutes(unloaded); });
       if (go) go.disabled = busy;
       const places = missing ? 0 : unloadedPlaces(open.route).length, here = surrounding === relation.id;
-      const more = places > 0 && button(here ? t.loadingMap(places) : t.loadMap(places), () => { loadSurroundings(relation.id); }, '', t.loadMapTip);
+      const more = places > 0 && button(here ? t.loadingMap(places) : t.loadMap(places), () => { loadSurroundings(relation.id); });
+      if (more) { more.prepend(icon('load')); more.title = t.loadMapTip; }
       if (more) more.disabled = !!surrounding;
-      list.append(el('div', 'obr-muted', el('b', '', t.notChecked), el('ul', '', ...checks.notes.map((n) => el('li', '', n)))), el('div', '', el('div', 'obr-line', go, more), failed.has(`${relation.id} map`) && el('b', '', t.loadFailed)));
+      rows.push({ rule: '', level: 'part', words: t.unchecked(checks.notes.length), more: [el('ul', 'obr-muted', ...checks.notes.map((n) => el('li', '', n)))], target: null });
+      if (go || more || failed.has(`${relation.id} map`)) after.append(...[el('div', 'obr-line', go, more), failed.has(`${relation.id} map`) && saying('bad', t.loadFailed)].filter((x) => !!x));
     }
-    into.append(list);
+    if (clean) list.append(el('div', `obr-box${missing || checks.notes.length ? '' : ' good'}`, saying(missing || checks.notes.length ? 'info' : 'good', t.noFindings)));
+    const rank = { bad: 0, warn: 1, info: 2, part: 3 };
+    for (const [n, row] of rows.sort((x, y) => rank[x.level] - rank[y.level]).entries()) {
+      const key = `finding ${row.rule} ${row.words}`, shown = view.open.get(key) ?? (n === 0 && row.level !== 'part' && row.level !== 'info'), id = `obr-finding-${n}`;
+      const head = clickable(el('div', 'obr-find-head', icon(row.level), el('div', 'obr-main', row.words), row.target, icon(shown ? 'down' : 'right')), () => { view.open.set(key, !shown); render(); });
+      head.setAttribute('aria-expanded', String(shown));
+      const body = shown && el('div', 'obr-find-more', ...row.more);
+      if (body) { body.id = id; head.setAttribute('aria-controls', id); }
+      list.append(el('div', 'obr-find', head, body));
+    }
+    if (after.childElementCount) list.append(after);
+    into.append(list, ...renderOffers());
+  }
+
+  /** Is the list of stops that could be added unfolded? Only then they are on the map, too. */
+  const offersShown = () => view.open.get('offers') === true;
+
+  /** Stops found beside the ways that the route does not have. Offers, no findings: a part of their own, in other colours, and folded. @returns {HTMLElement[]} */
+  function renderOffers() {
+    if (!open?.checks.halts.length) return [];
+    const t = text(), { halts } = open.checks, shown = offersShown();
+    // All bays of one bus station are one entry.
+    /** @type {Array<{ name: string, list: NewHalt[] }>} */ const groups = [];
+    for (const halt of halts) {
+      const bays = !halt.extends && halt.name && groups.find((g) => !g.list[0].extends && !!bayIn(halt.name) && samePlace(g.name, halt.name) && g.list.some((h) => distance(h.points[0], halt.points[0]) < STATION));
+      if (bays) bays.list.push(halt); else groups.push({ name: halt.name, list: [halt] });
+    }
+    const head = clickable(el('div', 'obr-offer-head', icon('add'), el('div', 'obr-main', el('b', '', t.offers(groups.length)), el('div', 'obr-muted', t.offersWhy)), icon(shown ? 'down' : 'right')), () => { view.open.set('offers', !shown); render(); });
+    head.setAttribute('aria-expanded', String(shown));
+    /** @param {NewHalt} halt @param {string} name */
+    const line = (halt, name) => {
+      const what = halt.members.map((m) => (m.role === 'stop' ? t.stop : t.platform)).join(' + '), kinds = el('span', 'obr-kinds');
+      for (const m of halt.members) kinds.append(icon(m.role === 'stop' ? 'stop' : 'platform'));
+      kinds.title = what;
+      return el('div', 'obr-offer', el('div', 'obr-main', name, el('div', 'obr-muted', [halt.extends ? t.offerPart(what) : halt.after ? t.offerAfter(halt.after) : t.offerFirst, halt.unsure && t.hSide].filter(Boolean).join(' · '))), kinds,
+        iconButton('target', t.show, () => showOnMap(halt.points)), iconButton('add', t.offerAdd(name), () => applyNewHalt(halt)));
+    };
+    return [el('div', 'obr-offers', head, ...(shown ? groups.flatMap(({ name, list }) => {
+      if (list.length < 2) return [line(list[0], name || t.unnamed)];
+      const key = `offers ${list[0].members[0].id}`, all = view.open.get(key) === true;
+      const top = clickable(el('div', 'obr-offer', el('div', 'obr-main', placeName(name), el('div', 'obr-muted', t.offerBays(list.length))), iconButton('target', t.show, () => showOnMap(list.flatMap((h) => h.points))), icon(all ? 'down' : 'right')), () => { view.open.set(key, !all); render(); });
+      top.setAttribute('aria-expanded', String(all));
+      return [top, ...(all ? list.map((h) => { const row = line(h, h.name); row.classList.add('bay'); return row; }) : [])];
+    }) : []), shown && el('div', 'obr-line', ruleLink('H07')))];
   }
 
   /** The way back and where it leaves this one. @param {HTMLElement} into */
@@ -3395,14 +3196,15 @@
     into.append(box);
     if (!other) { box.append(el('div', 'obr-box', t.cNone, unloaded.length > 0 && el('div', 'obr-line', load(unloaded, t.loadVariants)))); return; }
     const { id, tags } = other.relation;
-    box.append(el('div', 'obr-box', el('b', '', tags.name || `${tags.from || ''} → ${tags.to || ''}`), el('div', '', ...stateTags(other)), el('div', 'obr-line', button(t.openLine, () => openRoute(id)),
+    box.append(el('div', 'obr-box', el('b', '', shortName(tags)), el('div', 'obr-line', ...stateTags(other)), el('div', 'obr-line', button(t.openLine, () => openRoute(id)),
       list.length > 1 && button(`${t.cOther} (${list.length})`, () => { view.other = list[(list.indexOf(other) + 1) % list.length].relation.id; render(); }))));
     const partial = [route, other].filter((r) => r.missing).map((r) => r.relation.id);
     if (partial.length) { box.append(el('div', 'obr-box warn', t.cPartial, el('div', 'obr-line', load(partial, t.load)))); return; }
     box.append(el('div', `obr-box${sections.some((f) => f.kind === 'differs') ? '' : ' good'}`, sections.length ? `${t.cShared(Math.round(shared * 100))}. ${sections.some((f) => f.kind === 'differs') ? '' : t.cClean}` : t.cSame));
     const part = (/** @type {Route} */ r, /** @type {Run | null} */ run) => (run ? r.items.slice(run.from, run.to + 1) : []);
     const usual = sections.filter((f) => f.kind !== 'differs');
-    const toggle = usual.length > 0 && button(`${view.usual ? '▾' : '▸'} ${t.cNormal(usual.length)}`, () => { view.usual = !view.usual; render(); });
+    const toggle = usual.length > 0 && button(t.cNormal(usual.length), () => { view.usual = !view.usual; render(); });
+    if (toggle) toggle.prepend(icon(view.usual ? 'down' : 'right'));
     for (const f of [...sections.filter((x) => x.kind === 'differs'), null, ...(view.usual ? usual : [])]) {
       if (!f) { box.append(...(toggle ? [toggle] : [])); continue; }
       const mine = part(route, f.own), theirs = part(other, f.other), odd = f.kind === 'differs';
@@ -3421,9 +3223,12 @@
         if (open) applyOrder(open.route.items.filter((x) => !view.picked.has(x.key)), t.nRemoved(refOf(open.route.relation)));
       }), button(t.clear, () => { view.picked.clear(); render(); })));
     } else foot.append(el('div', 'obr-muted', { ways: t.hint, halts: t.siteHint, checks: t.hintChecks, compare: t.hintCompare }[view.tab]));
-    if (view.message) foot.append(el('b', '', view.message));
+    if (view.message) foot.append(saying('info', el('b', '', view.message)));
     if (context.history().hasChanges()) {
-      foot.append(el('div', 'obr-line', button(t.undo, () => { if (context.mode()?.id !== 'save') context.undo(); }, '', context.history().undoAnnotation() ?? ''), el('span', 'obr-muted obr-main', t.manual)));
+      const revert = button(t.undo, () => { if (context.mode()?.id !== 'save') context.undo(); });
+      revert.title = context.history().undoAnnotation() ?? '';
+      revert.prepend(icon('undo'));
+      foot.append(el('div', 'obr-line', revert, el('span', 'obr-muted obr-main', t.manual)));
     }
     return foot;
   }
